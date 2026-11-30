@@ -192,3 +192,19 @@ python -m scripts.accept_blind_reranker --confirm-isolated-sanitized `
 - 报告只含状态、计数和输入文件哈希，不含工单 ID、知识 ID、问题或正文。通过不代表最终答复质量、上线批准或知识修订已写入；数据库和生产配置均不写入。不能依据已经打开的独立结果改权重再对同一组验收。
 
 合成端到端验收可为上述专用合成库的初始化脚本附加 `--with-independent`：在原开发集之外生成 10 条合成验收工单及各自两路合成事件，并写出 `synthetic-independent.json`。不要将这些事件或结果混入业务副本。
+
+### 将已验证的知识正文修订写入隔离副本
+
+待编辑队列、AI 分类和重排 Top 3 通过都不是正文正确性的证据。仅当最新 `knowledge_issue` 复核仍有效、待改文章与冻结候选同版，而且另一位有已发布知识编辑权限的人员逐字核对了旧句、新句及权威规则或独立案例对照后，才准备写回。缺任一条件就保留待复核，不自动补写事实。此入口不创建新知识、不修改总部或型号配置，也不改文章状态、适用范围或媒体。
+
+操作员须使用**单独还原的可写 PostgreSQL 副本和专用非超级用户** `blind_replay_writeback`，数据库命名 `blind_replay_writeback_<试点名>`。运行脚本的 Linux 容器与该数据库共享 `--network none` 的网络命名空间、无发布端口或生产隧道；`BLIND_WRITEBACK_DATABASE_URL` 仅使用显式回环地址和端口。写入角色只在这个副本授权：读当前复核、投票、知识与授权用户；对工单/知识做事务锁；写知识正文、审计日志和向量任务；删除目标的旧向量。不得借用生产帐号，也不要把此角色加入回放只读服务。
+
+独立审核方保管两个仓库外脱敏 JSON：计划和证据，两个文件共享 `schema_version=1`、`work_order_id`、`review_id`、`evidence_version`、`knowledge_id`、`knowledge_version`、`approved_by_user_id`、`proof_kind`（`authoritative_rule_checked` 或 `independent_case_comparison`）、`verdict=exact_change_verified`、`before`、`after`。证据另含 `reviewed_source_reference` 与 `reviewed_rationale`；计划另含 `proof_sha256`（证据文件原字节 SHA-256）。独立审核方另行交付批准后锁定的计划 SHA-256；哈希只能检验内容，不能证明审核人身份或证明事实。不要由生成候选的进程自行填写批准结论。
+
+```powershell
+python -m scripts.apply_blind_knowledge_correction --confirm-disconnected-clone `
+  --plan <受控目录>/plan.json --proof <受控目录>/proof.json `
+  --approved-plan-sha256 <审核方锁定的哈希>
+```
+
+先检查 `ready`；在同一隔离副本复核后追加 `--apply`。仅替换正文文本块内唯一一次旧句。事务同时写入正文、前后变更记录、旧向量失效和新向量任务；原计划重跑不会重复修改。`applied` 只表示正文事务完成，**不能当成检索验证通过**：在隔离副本运行本地向量 worker，核对当前正文对应的任务完成且当前模型向量与索引就绪，再用独立脱敏案例对照回放验证改动。过程或对照未通过，不向生产同步；恢复应使用隔离副本快照或以原内容单独发起已复核的逆向修订。
