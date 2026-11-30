@@ -522,8 +522,9 @@ def resolve_applicability_scope(
     category_values: Any = None,
     brand_values: Any = None,
     model_values: Any = None,
+    trusted_keys_out: dict[str, set[str]] | None = None,
 ) -> dict[str, set[str]]:
-    """Resolve request names and Manhattan IDs into comparable applicability keys."""
+    """Resolve request keys; optionally report matched catalogue keys separately."""
     group = _cache_group(cache, business_type)
 
     requested_categories = scope_keys(category_values, "category")
@@ -598,6 +599,16 @@ def resolve_applicability_scope(
     model_keys = set(requested_models)
     for model in matching_models:
         model_keys.update(scope_keys(model, "model"))
+
+    if trusted_keys_out is not None:
+        for layer, kind, matches in (
+            ("categories", "category", matching_categories),
+            ("brands", "brand", matching_brands),
+            ("models", "model", matching_models),
+        ):
+            trusted_keys_out[layer] = {
+                key for option in matches for key in scope_keys(option, kind)
+            }
 
     return {
         "categories": category_keys,

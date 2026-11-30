@@ -60,6 +60,8 @@ class Settings(BaseSettings):
     INTEGRATION_API_KEY: str = ""
     # Narrow key for the QA plugin's published-knowledge retrieval and feedback.
     RETRIEVAL_API_KEY: str = ""
+    # Opt-in: retain only catalogue-backed effective scopes on server search events.
+    BLIND_REPLAY_SCOPE_CAPTURE_ENABLED: bool = False
     # Answer Hub is contacted only by the backend; browser clients never receive this key.
     # Keep the legacy names while deployments migrate to the API-prefixed names.
     ANSWER_HUB_BASE_URL: str = ""
