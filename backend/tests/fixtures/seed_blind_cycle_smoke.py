@@ -11,10 +11,13 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.database import Base
 from app.models.blind_labeling import BlindLabelAnnotation, BlindLabelAssignment, BlindLabelBatch, BlindLabelWorkOrder
+from app.models.integration import RetrievalQualityEvent
 from app.models.knowledge import Category, Knowledge, KnowledgeSearchEmbedding, KnowledgeStatus
 from app.models.user import User
+from app.routes import integration
 from app.schemas.blind_labeling import BlindLabelLearningReviewInput
 from app.services.blind_label_learning import load_learning_review, save_learning_review
+from app.services.blind_label_replay import ReplayRequest
 from app.services.knowledge_dedup import _query_embedding
 from scripts._blind_replay_io import local_database
 from scripts.replay_blind_label_retrieval import _local_endpoints
@@ -36,6 +39,9 @@ def main() -> None:
     # Imports the model registry used by the running API.
     from app import main as _main  # noqa: F401
 
+    add_independent = sys.argv[2:] == ["--with-independent"]
+    if sys.argv[2:] and not add_independent:
+        raise ValueError("unrecognized smoke fixture argument")
     database = local_database()
     if (database.host, database.port, database.database, database.username) != (
         "127.0.0.1", 55432, "blind_cycle_smoke_only", "cycle_smoke_admin",
@@ -56,7 +62,7 @@ def main() -> None:
             raise RuntimeError("smoke database must be empty")
         conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         Base.metadata.create_all(conn)
-    retrieval, answer = [], []
+    retrieval, answer, independent = [], [], []
     with Session(engine) as db:
         db.add(Category(id="smoke-category", name="合成验收分类"))
         db.add_all(User(id=f"fixture-user-{v}", username=f"fixture-user-{v}", password_hash="unused")
@@ -65,7 +71,7 @@ def main() -> None:
         db.add_all(BlindLabelBatch(id=f"fixture-batch-{v}", user_id=f"fixture-user-{v}")
                    for v in range(5))
         db.flush()
-        for i in range(30):
+        for i in range(40 if add_independent else 30):
             scope = f"smoke-scope-{i:02d}"
             question = f"虚构试验设备 R{i:02d} 的红色拨杆如何归位？"
             vector = _query_embedding(question)
@@ -91,10 +97,15 @@ def main() -> None:
             ordered = [articles[0], articles[1], articles[3]]
             order = f"fixture-w-{i:02d}"
             _make_order(db, order, question, ordered)
+            request = {"normalizedQuestion": question, "businessType": "self_operated", "categoryId": scope, "limit": 5}
+            if i >= 30:
+                _add_synthetic_capture(db, order, request)
             review_id = _review(db, order, "ranking", articles[3].id)
-            retrieval.append({"work_order_id": order, "review_id": review_id, "request": {
-                "normalizedQuestion": question, "businessType": "self_operated", "categoryId": scope, "limit": 5,
-            }})
+            case = {"work_order_id": order, "review_id": review_id, "request": request}
+            if i >= 30:
+                independent.append({**case, "scope_evidence": "server_capture"})
+            else:
+                retrieval.append(case)
             if i == 0:
                 for suffix, issue in (("gap", "knowledge_gap"), ("answer", "answer_issue"), ("pending", None)):
                     case_id = f"fixture-a-{suffix}"
@@ -115,13 +126,34 @@ def main() -> None:
         conn.execute(text("GRANT SELECT ON ALL TABLES IN SCHEMA public TO cycle_smoke_ro"))
         db.commit()
     output = Path(sys.argv[1])
-    for name, data in (
-        ("synthetic-retrieval.json", {"cases": retrieval}),
-        ("synthetic-answer.json", {"cases": answer, "baseline_version": "fixture-baseline", "candidate_version": "fixture-candidate"}),
-    ):
+    files = {
+        "synthetic-retrieval.json": {"cases": retrieval},
+        "synthetic-answer.json": {"cases": answer, "baseline_version": "fixture-baseline", "candidate_version": "fixture-candidate"},
+    }
+    if add_independent:
+        files["synthetic-independent.json"] = {"cases": independent}
+    for name, data in files.items():
         with (output / name).open("x", encoding="utf-8") as handle:
             json.dump(data, handle, ensure_ascii=True)
-    print("synthetic fixture: 30 retrieval cases, 1 answer pair, 1 editor case, 1 AI-only case")
+    print(f"synthetic fixture: 30 development, {len(independent)} independent, 1 answer pair, 1 editor, 1 AI-only")
+
+
+def _add_synthetic_capture(db, order, data):
+    # Fixture-only metadata to exercise matching the two real database rows.
+    # Production captures use the trusted product catalogue, never this helper.
+    body = ReplayRequest.model_validate(data).to_search_request()
+    scope = integration.resolve_standard_semantic_search_scope(
+        body, runtime_config=integration.get_active_runtime_values(db),
+    )
+    for kind in ("reply", "standard"):
+        db.add(RetrievalQualityEvent(
+            id=f"{order}-{kind}", idempotency_key=integration._standard_search_event_idempotency_key(order, "fixture", kind),
+            source_system="knowledge-kb-standard-search", conversation_id=order, request_id="fixture", source_kind=kind,
+            query_text=body.normalized_question, score_threshold=scope["score_threshold"], outcome="not_selected",
+            event_metadata={"server_replay_scope_v1": scope},
+        ))
+    db.get(BlindLabelWorkOrder, order).source_event_id = f"{order}-reply"
+    db.flush()
 
 
 def _make_order(db, oid, question, articles):
