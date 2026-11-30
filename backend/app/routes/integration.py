@@ -1,5 +1,6 @@
 import logging
 import hashlib
+import math
 import uuid
 from collections.abc import Iterator
 from copy import deepcopy
@@ -1580,7 +1581,7 @@ def _retrieval_request_payload(
         "expected_knowledge_id": state_event.expected_knowledge_id,
         "feedback_type": state_event.feedback_type,
         "failure_reason": state_event.failure_reason,
-        "event_metadata": state_event.event_metadata or {},
+        "event_metadata": _public_retrieval_event_metadata(state_event.event_metadata),
         "candidates": candidates,
         "embedding_model": latest_text("embedding_model"),
         "reranker_model": latest_text("reranker_model"),
@@ -1694,6 +1695,49 @@ def _standard_search_event_idempotency_key(
     return f"knowledge-kb:standard-search:{digest}"
 
 
+_SERVER_REPLAY_SCOPE_KEY = "server_replay_scope_v1"
+_REPLAY_SCOPE_LAYERS = ("categories", "brands", "models")
+_EVENT_QUERY_LIMIT = 1000
+
+
+def _public_retrieval_event_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(metadata, dict):
+        return {}
+    return {
+        key: value for key, value in metadata.items()
+        if key != _SERVER_REPLAY_SCOPE_KEY
+    }
+
+
+def _build_server_replay_scope(
+    body: IntegrationStandardSearchRequest,
+    business_type: str,
+    applicability_scope: dict[str, set[str]],
+    trusted_keys: dict[str, set[str]],
+    top_k_by_origin: dict[str, int],
+    score_threshold: float,
+) -> dict[str, Any] | None:
+    """Capture only a complete, catalogue-backed scope; never retain raw input."""
+    if not 0 < len(body.normalized_question) <= _EVENT_QUERY_LIMIT:
+        return None
+    if not math.isfinite(score_threshold):
+        return None
+    for layer in _REPLAY_SCOPE_LAYERS:
+        keys = applicability_scope[layer]
+        if len(keys) > 64 or any(len(key) > 128 for key in keys):
+            return None
+        if not keys <= trusted_keys.get(layer, set()):
+            # Dropping unknown keys would give the replay a different filter;
+            # retaining them could persist arbitrary caller text or identifiers.
+            return None
+    return {
+        "business_type": business_type,
+        "applicability": {layer: sorted(applicability_scope[layer]) for layer in _REPLAY_SCOPE_LAYERS},
+        "top_k_by_origin": dict(top_k_by_origin),
+        "score_threshold": score_threshold,
+    }
+
+
 def _record_standard_search_events(
     db: Session,
     *,
@@ -1702,6 +1746,7 @@ def _record_standard_search_events(
     score_threshold: float,
     request_status: str = "success",
     failure_reason: str = "",
+    server_replay_scope: dict[str, Any] | None = None,
 ) -> None:
     """Persist one idempotent quality event for each standard-search pool.
 
@@ -1751,7 +1796,7 @@ def _record_standard_search_events(
                 RetrievalQualityEventPayload(
                     idempotency_key=idempotency_key,
                     source_system="knowledge-kb-standard-search",
-                    query=body.normalized_question[:1000],
+                    query=body.normalized_question[:_EVENT_QUERY_LIMIT],
                     conversation_id=body.conversation_id,
                     question_form_id=body.question_form_id,
                     conversation_id_kind=body.conversation_id_kind,
@@ -1780,10 +1825,10 @@ def _record_standard_search_events(
                 )
             )
         if payloads:
-            submit_retrieval_quality_events(
+            _store_retrieval_quality_events(
                 RetrievalQualityEventBatch(items=payloads),
                 db,
-                None,
+                server_replay_scope=server_replay_scope,
             )
     except Exception as exc:  # pragma: no cover - telemetry must not break retrieval
         logger.warning(
@@ -2114,6 +2159,68 @@ def search_standard_provider_knowledge(
             model_configuration=model_configuration,
         )
     runtime_config = get_active_runtime_values(db)
+    capture = {} if settings.BLIND_REPLAY_SCOPE_CAPTURE_ENABLED else None
+    try:
+        ranked_by_origin, returned_by_origin, score_threshold = rank_standard_semantic_request(
+            db, body, runtime_config=runtime_config, capture_scope_out=capture,
+        )
+    except EmbeddingServiceUnavailable as exc:
+        _record_standard_search_events(
+            db,
+            body=body,
+            candidates_by_origin={},
+            score_threshold=_retrieval_score_threshold(runtime_config),
+            request_status="error",
+            failure_reason="technical_failure",
+        )
+        logger.warning(
+            "Embedding unavailable during standard provider search: "
+            "conversation_id=%s request_id=%s error=%s",
+            body.conversation_id,
+            body.request_id,
+            exc,
+        )
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={
+                "conversationId": body.conversation_id,
+                "requestId": body.request_id,
+                "code": "EMBEDDING_SERVICE_UNAVAILABLE",
+                "message": "Embedding 服务不可用，无法完成语义检索",
+            },
+        )
+
+    candidates = [
+        _to_standard_search_candidate(item, score)
+        for origin in STANDARD_SEARCH_KNOWLEDGE_ORIGINS
+        for item, score in returned_by_origin[origin]
+    ]
+    _record_standard_search_events(
+        db,
+        body=body,
+        candidates_by_origin=ranked_by_origin,
+        score_threshold=score_threshold,
+        request_status="success" if candidates else "no_match",
+        server_replay_scope=capture or None,
+    )
+    return IntegrationStandardSearchResponse(
+        conversation_id=body.conversation_id,
+        request_id=body.request_id,
+        provider="knowledge-kb",
+        status="success" if candidates else "no_match",
+        retrieval_mode="semantic_pgvector",
+        knowledge_version=settings.VERSION,
+        score_threshold=score_threshold,
+        candidates=candidates,
+        model_configuration=_to_model_configuration_result(None),
+    )
+
+
+def resolve_standard_semantic_search_scope(
+    body: IntegrationStandardSearchRequest, *, runtime_config: dict[str, Any],
+    trusted_keys_out: dict[str, set[str]] | None = None,
+) -> dict[str, Any]:
+    """Return the exact effective scope used by the semantic provider."""
     top_k_by_origin = _standard_search_top_k_by_origin(
         runtime_config,
         request_limit=body.limit,
@@ -2159,88 +2266,65 @@ def search_standard_provider_knowledge(
             body.order_info.model_id,
             body.order_info.model,
         ),
+        trusted_keys_out=trusted_keys_out,
     )
-    # 机型配置已迁移到同一路径的独立 requestMode 请求。保留固定的
-    # no_match 字段兼容旧插件响应结构，但普通语义检索不再执行精确查询。
-    model_configuration = _to_model_configuration_result(None)
-    try:
-        ranked_by_origin = {
-            knowledge_origin: search_embeddings(
-                db,
-                query=body.normalized_question,
-                business_type=inferred_business_type,
-                knowledge_origin=knowledge_origin,
-                applicable_category_keys=applicability_scope["categories"],
-                applicable_brand_keys=applicability_scope["brands"],
-                applicable_model_keys=applicability_scope["models"],
-                top_k=top_k_by_origin[knowledge_origin],
-            )
-            for knowledge_origin in STANDARD_SEARCH_KNOWLEDGE_ORIGINS
-        }
-    except EmbeddingServiceUnavailable as exc:
-        _record_standard_search_events(
-            db,
-            body=body,
-            candidates_by_origin={},
-            score_threshold=score_threshold,
-            request_status="error",
-            failure_reason="technical_failure",
-        )
-        logger.warning(
-            "Embedding unavailable during standard provider search: "
-            "conversation_id=%s request_id=%s error=%s",
-            body.conversation_id,
-            body.request_id,
-            exc,
-        )
-        return JSONResponse(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            content={
-                "conversationId": body.conversation_id,
-                "requestId": body.request_id,
-                "code": "EMBEDDING_SERVICE_UNAVAILABLE",
-                "message": "Embedding 服务不可用，无法完成语义检索",
-            },
-        )
+    return {
+        "business_type": inferred_business_type,
+        "applicability": {key: sorted(values) for key, values in applicability_scope.items()},
+        "top_k_by_origin": top_k_by_origin,
+        "score_threshold": score_threshold,
+    }
 
-    published_ranked: list[tuple[Knowledge, float]] = []
-    for knowledge_origin in STANDARD_SEARCH_KNOWLEDGE_ORIGINS:
-        published_ranked.extend(
-            [
-                (item, score)
-                for item, score in ranked_by_origin[knowledge_origin]
-                if (
-                    item.status == KnowledgeStatus.PUBLISHED
-                    and float(score) >= score_threshold
-                )
-            ][:top_k_by_origin[knowledge_origin]]
+
+class StandardSemanticScopeMismatch(ValueError):
+    """The effective scope no longer matches the historical request."""
+
+
+def rank_standard_semantic_request(
+    db: Session, body: IntegrationStandardSearchRequest, *, runtime_config: dict[str, Any],
+    expected_scope: dict[str, Any] | None = None,
+    capture_scope_out: dict[str, Any] | None = None,
+) -> tuple[dict[str, list[tuple[Knowledge, float]]], dict[str, list[tuple[Knowledge, float]]], float]:
+    """Shared ranking and filtering only; never records retrieval events."""
+    trusted = {} if capture_scope_out is not None else None
+    scope = resolve_standard_semantic_search_scope(
+        body, runtime_config=runtime_config, trusted_keys_out=trusted,
+    )
+    if expected_scope is not None and scope != expected_scope:
+        raise StandardSemanticScopeMismatch
+    applicability_scope = {key: set(values) for key, values in scope["applicability"].items()}
+    top_k_by_origin = scope["top_k_by_origin"]
+    score_threshold = scope["score_threshold"]
+    ranked_by_origin = {
+        origin: search_embeddings(
+            db,
+            query=body.normalized_question,
+            business_type=scope["business_type"],
+            knowledge_origin=origin,
+            applicable_category_keys=applicability_scope["categories"],
+            applicable_brand_keys=applicability_scope["brands"],
+            applicable_model_keys=applicability_scope["models"],
+            top_k=top_k_by_origin[origin],
         )
-    candidates = [
-        _to_standard_search_candidate(item, score)
-        for item, score in published_ranked
-    ]
-    _record_standard_search_events(
-        db,
-        body=body,
-        candidates_by_origin=ranked_by_origin,
-        score_threshold=score_threshold,
-        request_status="success" if candidates else "no_match",
-    )
-    return IntegrationStandardSearchResponse(
-        conversation_id=body.conversation_id,
-        request_id=body.request_id,
-        provider="knowledge-kb",
-        status=(
-            "success"
-            if candidates
-            else "no_match"
-        ),
-        retrieval_mode="semantic_pgvector",
-        knowledge_version=settings.VERSION,
-        score_threshold=score_threshold,
-        candidates=candidates,
-        model_configuration=model_configuration,
-    )
+        for origin in STANDARD_SEARCH_KNOWLEDGE_ORIGINS
+    }
+    returned_by_origin = {
+        origin: [
+            (item, score)
+            for item, score in ranked
+            if item.status == KnowledgeStatus.PUBLISHED and float(score) >= score_threshold
+        ][:top_k_by_origin[origin]]
+        for origin, ranked in ranked_by_origin.items()
+    }
+    if capture_scope_out is not None and trusted is not None:
+        server_replay_scope = _build_server_replay_scope(
+            body, scope["business_type"], applicability_scope, trusted,
+            top_k_by_origin, score_threshold,
+        )
+        capture_scope_out.clear()
+        if server_replay_scope is not None:
+            capture_scope_out.update(server_replay_scope)
+    return ranked_by_origin, returned_by_origin, score_threshold
 
 
 @router.post(
@@ -2253,6 +2337,15 @@ def submit_retrieval_quality_events(
     db: Session = Depends(get_db),
     _: None = Depends(require_retrieval_key),
 ):
+    return _store_retrieval_quality_events(body, db)
+
+
+def _store_retrieval_quality_events(
+    body: RetrievalQualityEventBatch,
+    db: Session,
+    *,
+    server_replay_scope: dict[str, Any] | None = None,
+) -> RetrievalQualityEventBatchResponse:
     results: list[RetrievalQualityEventResult] = []
     recorded = reused = 0
     seen_events: dict[str, RetrievalQualityEvent] = {}
@@ -2387,6 +2480,9 @@ def submit_retrieval_quality_events(
         outcome = dimensions["outcome"]
         candidate_snapshot = _retrieval_candidate_snapshot(evaluated_candidate)
         latency_ms = _metadata_value(evaluated_candidate, "latency_ms")
+        metadata = _public_retrieval_event_metadata(evaluated_candidate.metadata)
+        if server_replay_scope is not None:
+            metadata[_SERVER_REPLAY_SCOPE_KEY] = server_replay_scope
         event = RetrievalQualityEvent(
             id=f"rqe-{uuid.uuid4().hex[:12]}",
             idempotency_key=candidate.idempotency_key,
@@ -2432,7 +2528,7 @@ def submit_retrieval_quality_events(
             ),
             training_eligible=False,
             review_status="unreviewed",
-            event_metadata=evaluated_candidate.metadata,
+            event_metadata=metadata,
         )
         try:
             with db.begin_nested():
