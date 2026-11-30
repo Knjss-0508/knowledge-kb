@@ -271,6 +271,51 @@ class RetrievalQualityFeedbackTests(unittest.TestCase):
         self.assertEqual(len(events), 2)
         self.assertTrue(all(_SERVER_REPLAY_SCOPE_KEY not in event.event_metadata for event in events))
 
+    def test_capture_verifies_root_catalogue_without_widening_search(self):
+        cache = {
+            "options_by_business_type": {"self_operated": {
+                "applicable_categories": [{"id": "101", "name": "手机"}],
+                "brands_by_category": {"101": [{"id": "1", "name": "苹果"}]},
+                "models": [],
+            }},
+            "models": [
+                {"modelId": "17", "modelName": "iPhone 17e", "categoryId": "101", "brandId": "1"},
+                {"modelId": "99", "modelName": "Other Model", "categoryId": "101", "brandId": "3"},
+                {"modelId": "88", "modelName": "Other Category", "categoryId": "109", "brandId": "1"},
+                {"modelId": "77", "modelName": "Unscoped Model", "brandId": "1"},
+            ],
+        }
+        with (
+            patch.object(settings, "BLIND_REPLAY_SCOPE_CAPTURE_ENABLED", True),
+            patch("app.routes.integration._read_manhattan_cache", return_value=cache),
+            patch("app.routes.integration.search_embeddings", return_value=[]) as search,
+            patch("app.routes.integration.get_active_runtime_values", return_value={}),
+        ):
+            for request_id, model_id, brand_id, captured in [
+                ("root-verified", "17", "1", True),
+                ("wrong-brand", "99", "1", False),
+                ("wrong-category", "88", "1", False),
+                ("unscoped-catalogue-model", "77", "1", False),
+                ("missing-request-brand", "17", "", False),
+            ]:
+                body = IntegrationStandardSearchRequest.model_validate({
+                    "conversationId": "202611300002", "requestId": request_id,
+                    "normalizedQuestion": "屏幕漏光如何判断", "categoryId": "101",
+                    "brandId": brand_id, "modelId": model_id,
+                })
+                response = search_standard_provider_knowledge(
+                    body, body.conversation_id, body.request_id, self.db, None,
+                )
+                self.assertEqual(response.status, "no_match")
+                self.assertEqual(search.call_args.kwargs["applicable_model_keys"], {model_id})
+                events = self.db.query(RetrievalQualityEvent).filter_by(request_id=request_id).all()
+                self.assertEqual(len(events), 2)
+                for event in events:
+                    scope = event.event_metadata.get(_SERVER_REPLAY_SCOPE_KEY)
+                    self.assertEqual(scope is not None, captured)
+                    if captured:
+                        self.assertEqual(scope["applicability"]["models"], [model_id])
+
     def test_standard_search_events_are_split_by_pool_and_idempotent(self):
         from types import SimpleNamespace
 
