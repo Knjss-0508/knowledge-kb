@@ -1,5 +1,6 @@
 import logging
 import hashlib
+import math
 import uuid
 from collections.abc import Iterator
 from copy import deepcopy
@@ -1580,7 +1581,7 @@ def _retrieval_request_payload(
         "expected_knowledge_id": state_event.expected_knowledge_id,
         "feedback_type": state_event.feedback_type,
         "failure_reason": state_event.failure_reason,
-        "event_metadata": state_event.event_metadata or {},
+        "event_metadata": _public_retrieval_event_metadata(state_event.event_metadata),
         "candidates": candidates,
         "embedding_model": latest_text("embedding_model"),
         "reranker_model": latest_text("reranker_model"),
@@ -1694,6 +1695,49 @@ def _standard_search_event_idempotency_key(
     return f"knowledge-kb:standard-search:{digest}"
 
 
+_SERVER_REPLAY_SCOPE_KEY = "server_replay_scope_v1"
+_REPLAY_SCOPE_LAYERS = ("categories", "brands", "models")
+_EVENT_QUERY_LIMIT = 1000
+
+
+def _public_retrieval_event_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(metadata, dict):
+        return {}
+    return {
+        key: value for key, value in metadata.items()
+        if key != _SERVER_REPLAY_SCOPE_KEY
+    }
+
+
+def _build_server_replay_scope(
+    body: IntegrationStandardSearchRequest,
+    business_type: str,
+    applicability_scope: dict[str, set[str]],
+    trusted_keys: dict[str, set[str]],
+    top_k_by_origin: dict[str, int],
+    score_threshold: float,
+) -> dict[str, Any] | None:
+    """Capture only a complete, catalogue-backed scope; never retain raw input."""
+    if not 0 < len(body.normalized_question) <= _EVENT_QUERY_LIMIT:
+        return None
+    if not math.isfinite(score_threshold):
+        return None
+    for layer in _REPLAY_SCOPE_LAYERS:
+        keys = applicability_scope[layer]
+        if len(keys) > 64 or any(len(key) > 128 for key in keys):
+            return None
+        if not keys <= trusted_keys.get(layer, set()):
+            # Dropping unknown keys would give the replay a different filter;
+            # retaining them could persist arbitrary caller text or identifiers.
+            return None
+    return {
+        "business_type": business_type,
+        "applicability": {layer: sorted(applicability_scope[layer]) for layer in _REPLAY_SCOPE_LAYERS},
+        "top_k_by_origin": dict(top_k_by_origin),
+        "score_threshold": score_threshold,
+    }
+
+
 def _record_standard_search_events(
     db: Session,
     *,
@@ -1702,6 +1746,7 @@ def _record_standard_search_events(
     score_threshold: float,
     request_status: str = "success",
     failure_reason: str = "",
+    server_replay_scope: dict[str, Any] | None = None,
 ) -> None:
     """Persist one idempotent quality event for each standard-search pool.
 
@@ -1751,7 +1796,7 @@ def _record_standard_search_events(
                 RetrievalQualityEventPayload(
                     idempotency_key=idempotency_key,
                     source_system="knowledge-kb-standard-search",
-                    query=body.normalized_question[:1000],
+                    query=body.normalized_question[:_EVENT_QUERY_LIMIT],
                     conversation_id=body.conversation_id,
                     question_form_id=body.question_form_id,
                     conversation_id_kind=body.conversation_id_kind,
@@ -1780,10 +1825,10 @@ def _record_standard_search_events(
                 )
             )
         if payloads:
-            submit_retrieval_quality_events(
+            _store_retrieval_quality_events(
                 RetrievalQualityEventBatch(items=payloads),
                 db,
-                None,
+                server_replay_scope=server_replay_scope,
             )
     except Exception as exc:  # pragma: no cover - telemetry must not break retrieval
         logger.warning(
@@ -2138,6 +2183,7 @@ def search_standard_provider_knowledge(
     except (OSError, ValueError) as exc:
         logger.warning("Unable to read Manhattan applicability cache: %s", exc)
         manhattan_cache = {}
+    trusted_scope = {} if settings.BLIND_REPLAY_SCOPE_CAPTURE_ENABLED else None
     applicability_scope = resolve_applicability_scope(
         manhattan_cache,
         inferred_business_type,
@@ -2159,6 +2205,7 @@ def search_standard_provider_knowledge(
             body.order_info.model_id,
             body.order_info.model,
         ),
+        trusted_keys_out=trusted_scope,
     )
     # 机型配置已迁移到同一路径的独立 requestMode 请求。保留固定的
     # no_match 字段兼容旧插件响应结构，但普通语义检索不再执行精确查询。
@@ -2219,12 +2266,19 @@ def search_standard_provider_knowledge(
         _to_standard_search_candidate(item, score)
         for item, score in published_ranked
     ]
+    server_replay_scope = None
+    if trusted_scope is not None:
+        server_replay_scope = _build_server_replay_scope(
+            body, inferred_business_type, applicability_scope, trusted_scope,
+            top_k_by_origin, score_threshold,
+        )
     _record_standard_search_events(
         db,
         body=body,
         candidates_by_origin=ranked_by_origin,
         score_threshold=score_threshold,
         request_status="success" if candidates else "no_match",
+        server_replay_scope=server_replay_scope,
     )
     return IntegrationStandardSearchResponse(
         conversation_id=body.conversation_id,
@@ -2253,6 +2307,15 @@ def submit_retrieval_quality_events(
     db: Session = Depends(get_db),
     _: None = Depends(require_retrieval_key),
 ):
+    return _store_retrieval_quality_events(body, db)
+
+
+def _store_retrieval_quality_events(
+    body: RetrievalQualityEventBatch,
+    db: Session,
+    *,
+    server_replay_scope: dict[str, Any] | None = None,
+) -> RetrievalQualityEventBatchResponse:
     results: list[RetrievalQualityEventResult] = []
     recorded = reused = 0
     seen_events: dict[str, RetrievalQualityEvent] = {}
@@ -2387,6 +2450,9 @@ def submit_retrieval_quality_events(
         outcome = dimensions["outcome"]
         candidate_snapshot = _retrieval_candidate_snapshot(evaluated_candidate)
         latency_ms = _metadata_value(evaluated_candidate, "latency_ms")
+        metadata = _public_retrieval_event_metadata(evaluated_candidate.metadata)
+        if server_replay_scope is not None:
+            metadata[_SERVER_REPLAY_SCOPE_KEY] = server_replay_scope
         event = RetrievalQualityEvent(
             id=f"rqe-{uuid.uuid4().hex[:12]}",
             idempotency_key=candidate.idempotency_key,
@@ -2432,7 +2498,7 @@ def submit_retrieval_quality_events(
             ),
             training_eligible=False,
             review_status="unreviewed",
-            event_metadata=evaluated_candidate.metadata,
+            event_metadata=metadata,
         )
         try:
             with db.begin_nested():
