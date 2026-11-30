@@ -18,7 +18,7 @@ from app.services.blind_label_learning import (
     load_learning_review,
     preview_learning_samples,
 )
-from app.services.blind_label_replay import ReplayManifest
+from app.services.blind_label_replay import ReplayManifest, expected_replay_scope
 from app.services.blind_labeling import (
     BLIND_LABEL_NOT_REFERABLE_REASON_CODES,
     BLIND_LABEL_REFERABLE_REASON_CODES,
@@ -160,12 +160,20 @@ def _collect_retrieval(db: Session, manifest: ReplayManifest | None) -> tuple[di
         if review["issue_type"] not in {"retrieval_missed", "ranking"}:
             row["status"] = "not_retrieval_training_issue"
             continue
+        expected_scope, scope_error = expected_replay_scope(db, case)
+        if scope_error:
+            row["status"] = scope_error
+            continue
         if config is None:
             config = integration.get_active_runtime_values(db)
         try:
             ranked, returned, threshold = integration.rank_standard_semantic_request(
                 db, case.request.to_search_request(), runtime_config=config,
+                **({"expected_scope": expected_scope} if expected_scope is not None else {}),
             )
+        except integration.StandardSemanticScopeMismatch:
+            row["status"] = "original_scope_mismatch"
+            continue
         except EmbeddingServiceUnavailable:
             row["status"] = "embedding_unavailable"
             continue

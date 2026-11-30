@@ -12,7 +12,8 @@ from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.services.blind_label_learning import LearningReviewError, load_learning_review
-from app.services.blind_label_replay import ReplayManifest
+from app.routes import integration
+from app.services.blind_label_replay import ReplayManifest, expected_replay_scope
 from scripts._blind_replay_io import controlled_artifact_path, local_database, read_manifest, readonly_engine
 
 
@@ -38,6 +39,7 @@ def check_readiness(db: Session, packet: ReviewHandoff, manifest: ReplayManifest
     for hint in packet.cases:
         targets[hint.work_order_id].add((_ISSUES[hint.lane], hint.knowledge_id))
     counts = Counter()
+    runtime_config = None
     for order_id, allowed in targets.items():
         try:
             detail = load_learning_review(db, order_id)
@@ -57,6 +59,19 @@ def check_readiness(db: Session, packet: ReviewHandoff, manifest: ReplayManifest
         elif case.review_id != review["id"]:
             counts["manifest_review_version_mismatch"] += 1
         else:
+            expected, scope_error = expected_replay_scope(db, case)
+            if scope_error:
+                counts[scope_error] += 1
+                continue
+            if expected is not None:
+                if runtime_config is None:
+                    runtime_config = integration.get_active_runtime_values(db)
+                actual = integration.resolve_standard_semantic_search_scope(
+                    case.request.to_search_request(), runtime_config=runtime_config,
+                )
+                if actual != expected:
+                    counts["original_scope_mismatch"] += 1
+                    continue
             counts["ready"] += 1
     outside = len(cases.keys() - targets.keys())
     manifest_ready = bool(cases) and not outside and counts["ready"] == len(cases)

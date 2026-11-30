@@ -166,3 +166,9 @@ python -m scripts.check_blind_replay_readiness <受控目录>\recall-review-hand
 有已复核脱敏清单时，再加 `--manifest <受控目录>\retrieval-manifest.json --confirm-local-sanitized`。使用现有只读数据库连接；不调用模型、不写数据库，终端只输出计数和状态。仅当所提交清单的所有工单均在交接包内、且问题类型、目标知识与最新有效复核以及清单复核版本匹配时退出码为 `0`，可再执行离线检索；可先跑已就绪的子集。退出码 `1` 表示未就绪或未提供清单，不是检索失败。预检验证结构和引用，不替代人工脱敏或适用性确认，也不是基线。
 
 一键试点命令 `run_blind_learning_cycle` 可在 `--retrieval-manifest` 之外添加 `--review-handoff <交接包.json>`。这会在同一只读快照内先执行上述匹配；不通过则退出，不调用模型、不训练、不新增队列任务。
+
+### 对照新工单采集的原检索范围
+
+- 对使用 PR #271 采集的试点样本，在清单的每条 `case` 上设置 `"scope_evidence": "server_capture"`（与 `request` 同级），不要在清单中粘贴原事件标识或采集内容。旧清单仍支持经人工核对的 `reviewed_manifest` 口径，两种口径不应混为同一批验收。
+- 预检从工单的原事件定位同一请求的 `reply`、`standard` 两条服务端记录，只接受双方结构合法且完全一致的采集范围。脱敏输入实际解析出的业务类型、过滤键、两类候选窗口和阈值也必须完全一致。
+- 缺记录或两条不一致为 `original_scope_missing_or_inconsistent`；复算有效范围不一致为 `original_scope_mismatch`。独立回放和训练入口同样拦截，均不计成召回失败，不调用向量服务。这个检查不能替代目标知识适用性、问题脱敏或知识与模型版本核对。

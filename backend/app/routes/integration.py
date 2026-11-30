@@ -2169,10 +2169,10 @@ def search_standard_provider_knowledge(
     )
 
 
-def rank_standard_semantic_request(
-    db: Session, body: IntegrationStandardSearchRequest, *, runtime_config: dict[str, Any],
-) -> tuple[dict[str, list[tuple[Knowledge, float]]], dict[str, list[tuple[Knowledge, float]]], float]:
-    """Shared ranking and filtering only; never records retrieval events."""
+def resolve_standard_semantic_search_scope(
+    body: IntegrationStandardSearchRequest, *, runtime_config: dict[str, Any],
+) -> dict[str, Any]:
+    """Return the exact effective scope used by the semantic provider."""
     top_k_by_origin = _standard_search_top_k_by_origin(
         runtime_config,
         request_limit=body.limit,
@@ -2219,11 +2219,34 @@ def rank_standard_semantic_request(
             body.order_info.model,
         ),
     )
+    return {
+        "business_type": inferred_business_type,
+        "applicability": {key: sorted(values) for key, values in applicability_scope.items()},
+        "top_k_by_origin": top_k_by_origin,
+        "score_threshold": score_threshold,
+    }
+
+
+class StandardSemanticScopeMismatch(ValueError):
+    """The effective scope no longer matches the historical request."""
+
+
+def rank_standard_semantic_request(
+    db: Session, body: IntegrationStandardSearchRequest, *, runtime_config: dict[str, Any],
+    expected_scope: dict[str, Any] | None = None,
+) -> tuple[dict[str, list[tuple[Knowledge, float]]], dict[str, list[tuple[Knowledge, float]]], float]:
+    """Shared ranking and filtering only; never records retrieval events."""
+    scope = resolve_standard_semantic_search_scope(body, runtime_config=runtime_config)
+    if expected_scope is not None and scope != expected_scope:
+        raise StandardSemanticScopeMismatch
+    applicability_scope = {key: set(values) for key, values in scope["applicability"].items()}
+    top_k_by_origin = scope["top_k_by_origin"]
+    score_threshold = scope["score_threshold"]
     ranked_by_origin = {
         origin: search_embeddings(
             db,
             query=body.normalized_question,
-            business_type=inferred_business_type,
+            business_type=scope["business_type"],
             knowledge_origin=origin,
             applicable_category_keys=applicability_scope["categories"],
             applicable_brand_keys=applicability_scope["brands"],
