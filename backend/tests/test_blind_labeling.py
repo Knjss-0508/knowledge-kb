@@ -1175,6 +1175,32 @@ def test_legacy_arbitration_http_endpoint_cannot_create_a_new_decision():
         app.dependency_overrides.pop(get_current_user, None)
 
 
+def test_five_annotators_can_agree_on_positive_and_negative_without_inferred_votes(db):
+    ensure_work_orders(db, 1)
+    for index, user_id in enumerate(("u1", "u2", "u3", "u4", "u5")):
+        _, rows = claim_batch(db, user_id, target_count=1)
+        assignment = rows[0]
+        first, second, third = _all_refs(assignment)
+        if index < 4:
+            labels = [
+                {"candidate_ref": first, "verdict": "referable"},
+                {"candidate_ref": second, "verdict": "not_referable", "reason_code": "conditions_not_met"},
+            ]
+        else:
+            labels = _labels(assignment, "not_referable")
+        submit_assignment(db, assignment, labels)
+
+    consensus = consensus_for_work_order(db, assignment.work_order)
+    results = {item["candidate_ref"]: item for item in consensus["candidate_results"]}
+    assert consensus["verdict"] == "referable"
+    assert not consensus["needs_arbitration"]
+    assert (consensus["referable_count"], consensus["not_referable_count"]) == (4, 1)
+    assert results[first]["consensus_verdict"] == "referable"
+    assert results[second]["consensus_verdict"] == "not_referable"
+    assert results[third]["not_referable_count"] == 1
+    assert results[third]["consensus_verdict"] is None
+
+
 def test_legacy_multi_choice_counts_one_question_vote_per_user(db):
     ensure_work_orders(db, 1)
     assignments = []

@@ -1,4 +1,8 @@
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 
 FRONTEND = (
@@ -89,7 +93,7 @@ def test_blind_label_accepts_one_referable_candidate_without_labeling_the_other_
     assert "不可参考原因" in FRONTEND
     assert "补充原因（选填）" in FRONTEND
     assert "blindLabelCandidateReasonRequired: function(candidate)" in FRONTEND
-    assert "return this.blindLabelAllNotReferable();" in FRONTEND
+    assert """@click="setBlindLabelCandidateLabel(candidate,'unhelpful')">不可参考""" in FRONTEND
     assert "blindLabelHasReferableCandidate: function()" in FRONTEND
     assert "return !this.blindLabelAllNotReferable() && !this.blindLabelHasReferableCandidate();" in FRONTEND
     assert "blindLabelMissingReasons: function()" in FRONTEND
@@ -97,7 +101,7 @@ def test_blind_label_accepts_one_referable_candidate_without_labeling_the_other_
     assert '@click="submitBlindLabelAssignment" :disabled="blindLabeling.saving"' in FRONTEND
     assert "blindLabeling.saving || blindLabelMissingLabels() || blindLabelMissingReasons()" not in FRONTEND
     assert "请选择一条最相关的候选“可参考”，或点击“均不可参考”。" in FRONTEND
-    assert "if (!allNotReferable && value !== 'helpful') return items;" in FRONTEND
+    assert "if (value !== 'helpful' && value !== 'unhelpful') return items;" in FRONTEND
 
 
 def test_blind_label_all_not_referable_requires_three_candidate_reasons() -> None:
@@ -105,7 +109,7 @@ def test_blind_label_all_not_referable_requires_three_candidate_reasons() -> Non
     assert "setBlindLabelAllNotReferable: function(enabled)" in FRONTEND
     assert "current.allNotReferable = !!enabled;" in FRONTEND
     assert "均不可参考模式下，还需为候选 " in FRONTEND
-    assert "三条候选均不可参考，已完成三条原因判断，可以提交。" in FRONTEND
+    assert "全部候选均不可参考，已逐条填写原因，可以提交。" in FRONTEND
     assert "knowledge_exists_not_recalled" in FRONTEND  # 保留旧数据兼容的工单级字段映射
     assert "knowledge_missing" in FRONTEND
     assert "unable_to_judge" in FRONTEND
@@ -113,6 +117,75 @@ def test_blind_label_all_not_referable_requires_three_candidate_reasons() -> Non
     assert "taskReasons:[]" in FRONTEND
     assert "本工单无有效候选原因</h4>" in FRONTEND
     assert "taskReasonCode:taskReasonCode" in FRONTEND
+
+
+def test_blind_label_mixed_votes_payload_and_reason_validation() -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("需要 Node.js 执行前端交互测试")
+    methods = FRONTEND[FRONTEND.index("    submitBlindLabelAssignment: function("):
+                       FRONTEND.index("    blindLabelQuery: function(")]
+    script = """
+const assert = require('node:assert/strict');
+const payloads = [], alerts = [];
+global.alert = (message) => alerts.push(message);
+const [first, second, third] = ['a', 'b', 'c'].map((candidate_ref, i) => ({candidate_ref, _blind_rank:i+1}));
+const current = { assignment:{id:'a1'}, candidates:[first, second, third], labels:{}, reasonCodes:{}, reasonNotes:{} };
+const vm = {
+    blindLabeling:{current},
+    blindLabelAssignmentId: (row) => row.id,
+    blindLabelApi: (_, init) => { payloads.push(JSON.parse(init.body)); return Promise.resolve(); },
+    loadBlindLabelAssignments: () => Promise.resolve(),
+""" + methods + """
+};
+(async () => {
+    vm.setBlindLabelCandidateLabel(second, 'unhelpful');
+    vm.setBlindLabelCandidateLabel(first, 'helpful');
+    assert.equal(vm.blindLabelCandidateLabel(second), 'unhelpful');
+    await vm.submitBlindLabelAssignment();
+    assert.equal(payloads.length, 0);
+    assert.match(alerts.at(-1), /2/);
+    vm.setBlindLabelCandidateReasonCode(second, 'other');
+    assert.equal(vm.blindLabelMissingReasons(), true);
+    vm.setBlindLabelCandidateReasonCode(second, 'conditions_not_met');
+    await vm.submitBlindLabelAssignment();
+    assert.deepEqual(payloads[0].annotations, [
+        {candidateRef:'a', verdict:'referable', reasonCode:'', reason:''},
+        {candidateRef:'b', verdict:'not_referable', reasonCode:'conditions_not_met', reason:''}
+    ]);
+
+    vm.setBlindLabelCandidateReasonCode(first, 'needs_merge');
+    vm.setBlindLabelCandidateLabel(third, 'helpful');
+    assert.equal(vm.blindLabelCandidateLabel(first), '');
+    assert.equal(vm.blindLabelCandidateReasonCode(first), '');
+    assert.equal(vm.blindLabelCandidateReasonCode(second), 'conditions_not_met');
+    vm.setBlindLabelCandidateLabel(second, 'unhelpful');
+    assert.equal(vm.blindLabelCandidateLabel(second), '');
+    assert.equal(vm.blindLabelCandidateReasonCode(second), '');
+    await vm.submitBlindLabelAssignment();
+    assert.deepEqual(payloads[1].annotations.map(r => [r.candidateRef, r.verdict]), [['c', 'referable']]);
+
+    vm.setBlindLabelAllNotReferable(true);
+    assert.equal(vm.blindLabelMissingReasons(), true);
+    for (const candidate of current.candidates) vm.setBlindLabelCandidateReasonCode(candidate, 'topic_irrelevant');
+    await vm.submitBlindLabelAssignment();
+    assert.deepEqual(payloads[2].annotations.map(r => r.verdict), Array(3).fill('not_referable'));
+    vm.setBlindLabelAllNotReferable(false);
+    assert.deepEqual(current.labels, {});
+    for (const candidate of current.candidates) {
+        vm.setBlindLabelCandidateLabel(candidate, 'unhelpful');
+        vm.setBlindLabelCandidateReasonCode(candidate, 'topic_irrelevant');
+    }
+    assert.equal(current.allNotReferable, false);
+    assert.equal(vm.blindLabelMissingLabels(), false);
+    vm.setBlindLabelCandidateLabel(first, 'helpful');
+    assert.equal(vm.blindLabelCandidateReasonCode(first), '');
+    assert.equal(vm.blindLabelCandidateLabel(second), 'unhelpful');
+})().catch((error) => { console.error(error); process.exitCode = 1; });
+"""
+    result = subprocess.run([node, "-"], input=script, encoding="utf-8",
+                            capture_output=True, timeout=15)
+    assert result.returncode == 0, result.stderr
 
 
 def test_blind_label_claim_is_explicit_and_completed_batch_offers_next_batch() -> None:
