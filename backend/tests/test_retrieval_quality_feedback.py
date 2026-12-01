@@ -2,8 +2,10 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
+from app.core.config import settings
 from app.models.integration import RetrievalQualityEvent
 from app.routes.integration import (
+    _SERVER_REPLAY_SCOPE_KEY,
     _retrieval_candidate_snapshot,
     _retrieval_event_sort_key,
     _retrieval_feedback_dimensions,
@@ -13,6 +15,7 @@ from app.routes.integration import (
     _retrieval_summary_events_stmt,
     _record_standard_search_events,
     get_retrieval_analytics,
+    search_standard_provider_knowledge,
     submit_retrieval_quality_events,
 )
 from app.schemas.integration import (
@@ -20,6 +23,7 @@ from app.schemas.integration import (
     RetrievalQualityEventBatch,
     RetrievalQualityEventPayload,
 )
+from app.services.embedding import EmbeddingServiceUnavailable
 from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy import create_engine, select
@@ -173,6 +177,144 @@ class RetrievalQualityFeedbackTests(unittest.TestCase):
             _retrieval_feedback_dimensions(technical)["outcome"],
             "technical_failure",
         )
+
+    def test_replay_scope_is_opt_in_and_only_captures_actual_catalogue_filters(self):
+        cache = {"options_by_business_type": {"self_operated": {
+            "applicable_categories": [{"id": "101", "name": "手机"}],
+            "brands_by_category": {"101": [{"id": "1", "name": "苹果"}]},
+            "models": [
+                {"id": "17", "name": "iPhone 17e", "categoryId": "101", "brandId": "1"},
+                {"id": "99", "name": "Other Model", "categoryId": "109", "brandId": "3"},
+            ],
+        }}}
+        base = {
+            "conversationId": "202611300001",
+            "questionFormId": "202611300002",
+            "normalizedQuestion": "屏幕漏光如何判断",
+            "productType": "手机",
+            "orderInfo": {"brandId": "1", "model": "iPhone 17e", "notes": "private transcript"},
+            "limit": 5,
+            "candidatePoolLimit": 12,
+        }
+        cases = {
+            "enabled": (True, {}, True),
+            "disabled": (False, {}, False),
+            "untrusted-input": (True, {"modelId": "13800138000"}, False),
+            "other-category": (True, {"modelId": "99"}, False),
+            "long-question": (True, {"normalizedQuestion": "原" * 1001}, False),
+        }
+        for request_id, (enabled, overrides, expect_capture) in cases.items():
+            with (
+                self.subTest(request=request_id),
+                patch.object(settings, "BLIND_REPLAY_SCOPE_CAPTURE_ENABLED", enabled),
+                patch("app.routes.integration._read_manhattan_cache", return_value=cache),
+                patch("app.routes.integration.search_embeddings", return_value=[]) as search,
+                patch("app.routes.integration.get_active_runtime_values", return_value={}),
+            ):
+                body = IntegrationStandardSearchRequest.model_validate({
+                    **base, "requestId": request_id, **overrides,
+                })
+                response = search_standard_provider_knowledge(
+                    body, body.conversation_id, body.request_id, self.db, None,
+                )
+                self.assertEqual(response.status, "no_match")
+                events = self.db.query(RetrievalQualityEvent).filter_by(request_id=request_id).all()
+                self.assertEqual(len(events), 2)
+                for event in events:
+                    captured = event.event_metadata.get(_SERVER_REPLAY_SCOPE_KEY)
+                    if not expect_capture:
+                        self.assertIsNone(captured)
+                        continue
+                    first_search = search.call_args_list[0].kwargs
+                    self.assertEqual(captured, {
+                        "business_type": first_search["business_type"],
+                        "applicability": {
+                            "categories": sorted(first_search["applicable_category_keys"]),
+                            "brands": sorted(first_search["applicable_brand_keys"]),
+                            "models": sorted(first_search["applicable_model_keys"]),
+                        },
+                        "top_k_by_origin": {
+                            call.kwargs["knowledge_origin"]: call.kwargs["top_k"]
+                            for call in search.call_args_list
+                        },
+                        "score_threshold": response.score_threshold,
+                    })
+                    self.assertEqual(captured["applicability"]["models"], ["17", "iphone17e"])
+                    self.assertNotIn(_SERVER_REPLAY_SCOPE_KEY, _retrieval_request_payload([event])["event_metadata"])
+
+    def test_capture_key_is_reserved_and_failed_requests_have_no_scope(self):
+        injected = self._payload(
+            "client-scope-injection",
+            source_system="knowledge-kb-standard-search",
+            metadata={_SERVER_REPLAY_SCOPE_KEY: {"business_type": "aggregated"}},
+        )
+        submit_retrieval_quality_events(RetrievalQualityEventBatch(items=[injected]), self.db, None)
+        event = self.db.query(RetrievalQualityEvent).filter_by(request_id=injected.request_id).one()
+        self.assertNotIn(_SERVER_REPLAY_SCOPE_KEY, event.event_metadata)
+        self.assertEqual(event.event_metadata["source_kind"], "reply")
+
+        body = IntegrationStandardSearchRequest.model_validate({
+            "conversationId": "202611300001", "requestId": "offline-failure",
+            "normalizedQuestion": "屏幕漏光如何判断",
+        })
+        with (
+            patch.object(settings, "BLIND_REPLAY_SCOPE_CAPTURE_ENABLED", True),
+            patch("app.routes.integration._read_manhattan_cache", return_value={}),
+            patch("app.routes.integration.search_embeddings", side_effect=EmbeddingServiceUnavailable("test")),
+            patch("app.routes.integration.get_active_runtime_values", return_value={}),
+        ):
+            response = search_standard_provider_knowledge(
+                body, body.conversation_id, body.request_id, self.db, None,
+            )
+        self.assertEqual(response.status_code, 503)
+        events = self.db.query(RetrievalQualityEvent).filter_by(request_id=body.request_id).all()
+        self.assertEqual(len(events), 2)
+        self.assertTrue(all(_SERVER_REPLAY_SCOPE_KEY not in event.event_metadata for event in events))
+
+    def test_capture_verifies_root_catalogue_without_widening_search(self):
+        cache = {
+            "options_by_business_type": {"self_operated": {
+                "applicable_categories": [{"id": "101", "name": "手机"}],
+                "brands_by_category": {"101": [{"id": "1", "name": "苹果"}]},
+                "models": [],
+            }},
+            "models": [
+                {"modelId": "17", "modelName": "iPhone 17e", "categoryId": "101", "brandId": "1"},
+                {"modelId": "99", "modelName": "Other Model", "categoryId": "101", "brandId": "3"},
+                {"modelId": "88", "modelName": "Other Category", "categoryId": "109", "brandId": "1"},
+                {"modelId": "77", "modelName": "Unscoped Model", "brandId": "1"},
+            ],
+        }
+        with (
+            patch.object(settings, "BLIND_REPLAY_SCOPE_CAPTURE_ENABLED", True),
+            patch("app.routes.integration._read_manhattan_cache", return_value=cache),
+            patch("app.routes.integration.search_embeddings", return_value=[]) as search,
+            patch("app.routes.integration.get_active_runtime_values", return_value={}),
+        ):
+            for request_id, model_id, brand_id, captured in [
+                ("root-verified", "17", "1", True),
+                ("wrong-brand", "99", "1", False),
+                ("wrong-category", "88", "1", False),
+                ("unscoped-catalogue-model", "77", "1", False),
+                ("missing-request-brand", "17", "", False),
+            ]:
+                body = IntegrationStandardSearchRequest.model_validate({
+                    "conversationId": "202611300002", "requestId": request_id,
+                    "normalizedQuestion": "屏幕漏光如何判断", "categoryId": "101",
+                    "brandId": brand_id, "modelId": model_id,
+                })
+                response = search_standard_provider_knowledge(
+                    body, body.conversation_id, body.request_id, self.db, None,
+                )
+                self.assertEqual(response.status, "no_match")
+                self.assertEqual(search.call_args.kwargs["applicable_model_keys"], {model_id})
+                events = self.db.query(RetrievalQualityEvent).filter_by(request_id=request_id).all()
+                self.assertEqual(len(events), 2)
+                for event in events:
+                    scope = event.event_metadata.get(_SERVER_REPLAY_SCOPE_KEY)
+                    self.assertEqual(scope is not None, captured)
+                    if captured:
+                        self.assertEqual(scope["applicability"]["models"], [model_id])
 
     def test_standard_search_events_are_split_by_pool_and_idempotent(self):
         from types import SimpleNamespace

@@ -477,12 +477,19 @@ _MODEL_POSITION_INDEX_MEMO: dict[str, Any] = {
     "business_type": None,
     "index": None,
 }
+_CAPTURE_MODEL_INDEX_MEMO: dict[str, Any] = {
+    "cache": None,
+    "business_type": None,
+    "index": None,
+}
 
 
 def _model_position_index(
     cache: Any,
     business_type: str,
     models: list[Any],
+    *,
+    verification_only: bool = False,
 ) -> dict[str, list[int]]:
     """归一化车型键 -> 该车型在 models 中的位置，按缓存快照记忆一次。
 
@@ -494,12 +501,9 @@ def _model_position_index(
     文件变更时返回新的对象。这里同时持有 cache 的强引用，使 is 判断在
     条目存活期间始终可靠（dict 不支持弱引用，故不能用 WeakKeyDictionary）。
     """
-    if (
-        _MODEL_POSITION_INDEX_MEMO["cache"] is cache
-        and _MODEL_POSITION_INDEX_MEMO["business_type"] == business_type
-        and _MODEL_POSITION_INDEX_MEMO["index"] is not None
-    ):
-        return _MODEL_POSITION_INDEX_MEMO["index"]
+    memo = _CAPTURE_MODEL_INDEX_MEMO if verification_only else _MODEL_POSITION_INDEX_MEMO
+    if memo["cache"] is cache and memo["business_type"] == business_type and memo["index"] is not None:
+        return memo["index"]
 
     index: dict[str, list[int]] = {}
     for position, model in enumerate(models):
@@ -509,10 +513,29 @@ def _model_position_index(
             index.setdefault(model_key, []).append(position)
 
     # 只保留一份，内存占用与缓存快照同量级
-    _MODEL_POSITION_INDEX_MEMO["cache"] = cache
-    _MODEL_POSITION_INDEX_MEMO["business_type"] = business_type
-    _MODEL_POSITION_INDEX_MEMO["index"] = index
+    memo.update(cache=cache, business_type=business_type, index=index)
     return index
+
+
+def _verify_ungrouped_model_keys(
+    cache: dict[str, Any], business_type: str, requested: set[str],
+    category_ids: set[str], brand_ids: set[str],
+) -> set[str]:
+    """Use the root catalogue as evidence only, never to expand retrieval scope."""
+    models = cache.get("models")
+    if not requested or not category_ids or not brand_ids or not isinstance(models, list):
+        return set()
+    positions = _model_position_index(cache, business_type, models, verification_only=True)
+    verified = set()
+    for key in requested:
+        for position in positions.get(key, ()):
+            row = models[position]
+            row_categories = scope_keys([row.get("categoryId"), row.get("category_id")], "category")
+            row_brands = scope_keys([row.get("brandId"), row.get("brand_id")], "brand")
+            if row_categories & category_ids and row_brands & brand_ids:
+                verified.add(key)
+                break
+    return verified
 
 
 def resolve_applicability_scope(
@@ -522,8 +545,9 @@ def resolve_applicability_scope(
     category_values: Any = None,
     brand_values: Any = None,
     model_values: Any = None,
+    trusted_keys_out: dict[str, set[str]] | None = None,
 ) -> dict[str, set[str]]:
-    """Resolve request names and Manhattan IDs into comparable applicability keys."""
+    """Resolve request keys; optionally report matched catalogue keys separately."""
     group = _cache_group(cache, business_type)
 
     requested_categories = scope_keys(category_values, "category")
@@ -598,6 +622,20 @@ def resolve_applicability_scope(
     model_keys = set(requested_models)
     for model in matching_models:
         model_keys.update(scope_keys(model, "model"))
+
+    if trusted_keys_out is not None:
+        for layer, kind, matches in (
+            ("categories", "category", matching_categories),
+            ("brands", "brand", matching_brands),
+            ("models", "model", matching_models),
+        ):
+            trusted_keys_out[layer] = {
+                key for option in matches for key in scope_keys(option, kind)
+            }
+        if not group["models"]:
+            trusted_keys_out["models"].update(_verify_ungrouped_model_keys(
+                cache, business_type, model_keys, category_ids, brand_ids,
+            ))
 
     return {
         "categories": category_keys,
