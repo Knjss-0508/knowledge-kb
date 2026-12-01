@@ -2448,16 +2448,16 @@
                 <div class="blind-label-work-order-meta"><span v-if="blindLabelCategory(blindLabelCurrentRecord())">{{blindLabelCategory(blindLabelCurrentRecord())}}</span><span v-if="blindLabelConversationId(blindLabelCurrentRecord()) && blindLabelConversationId(blindLabelCurrentRecord()) !== blindLabelWorkOrderId(blindLabelCurrentRecord())">· 会话 {{blindLabelConversationId(blindLabelCurrentRecord())}}</span><span v-if="blindLabeling.current.detail && (blindLabeling.current.detail.created_at || blindLabeling.current.detail.submitted_at)">· {{formatDate(blindLabeling.current.detail.submitted_at || blindLabeling.current.detail.created_at)}}</span><span>· 仅展示前三条候选</span></div>
               </section>
               <section class="blind-label-candidate-section">
-                <div class="blind-label-candidate-head"><div><h4>候选内容</h4><p v-if="!blindLabeling.current.readOnly">请选择一条最相关的候选；如果三条都不适用，请点击“均不可参考”并分别填写三条原因。</p><p v-else>本次标注结果不可修改。</p></div><div class="blind-label-mode-actions" v-if="!blindLabeling.current.readOnly"><span class="blind-label-mode-note" v-if="blindLabelAllNotReferable()">当前为“均不可参考”模式</span><button type="button" class="btn bd bsm" :class="{'on-unhelpful':blindLabelAllNotReferable()}" @click="setBlindLabelAllNotReferable(!blindLabelAllNotReferable())">{{blindLabelAllNotReferable()?'返回选择可参考':'均不可参考'}}</button></div><span class="hint" v-else>{{blindLabeling.current.candidates.length}} 条</span></div>
+                <div class="blind-label-candidate-head"><div><h4>候选内容</h4><p v-if="!blindLabeling.current.readOnly">最多选一条“可参考”。确认不适用的候选可单独标为“不可参考”，不确定就留空。如果全部不适用，也可点击“均不可参考”并逐条填原因。</p><p v-else>本次标注结果不可修改。</p></div><div class="blind-label-mode-actions" v-if="!blindLabeling.current.readOnly"><span class="blind-label-mode-note" v-if="blindLabeling.current.allNotReferable">当前为“均不可参考”模式</span><button type="button" class="btn bd bsm" :class="{'on-unhelpful':blindLabeling.current.allNotReferable}" @click="setBlindLabelAllNotReferable(!blindLabeling.current.allNotReferable)">{{blindLabeling.current.allNotReferable?'返回逐条标注':'均不可参考'}}</button></div><span class="hint" v-else>{{blindLabeling.current.candidates.length}} 条</span></div>
                 <div class="blind-label-candidate-list">
                   <article class="blind-label-candidate" v-for="(candidate,index) in blindLabeling.current.candidates" :key="blindLabelCandidateKey(candidate,index)">
-                    <div class="blind-label-candidate-headline"><span class="blind-label-candidate-rank">候选{{index+1}}</span><div class="blind-label-candidate-main"><strong>{{blindLabelCandidateTitle(candidate,index)}}</strong></div><div class="blind-label-choice-buttons" v-if="!blindLabeling.current.readOnly && !blindLabelAllNotReferable()"><button type="button" class="btn bd bsm" :class="{'on-helpful':blindLabelCandidateLabel(candidate)==='helpful'}" @click="setBlindLabelCandidateLabel(candidate,'helpful')">可参考</button></div><span v-else-if="blindLabeling.current.readOnly" class="blind-label-choice" :class="blindLabelCandidateLabel(candidate)">{{blindLabelChoiceLabel(blindLabelCandidateLabel(candidate))}}</span><span v-else class="blind-label-choice on-unhelpful">不可参考</span></div>
+                    <div class="blind-label-candidate-headline"><span class="blind-label-candidate-rank">候选{{index+1}}</span><div class="blind-label-candidate-main"><strong>{{blindLabelCandidateTitle(candidate,index)}}</strong></div><div class="blind-label-choice-buttons" v-if="!blindLabeling.current.readOnly && !blindLabeling.current.allNotReferable"><button type="button" class="btn bd bsm" :class="{'on-helpful':blindLabelCandidateLabel(candidate)==='helpful'}" :aria-pressed="blindLabelCandidateLabel(candidate)==='helpful'" @click="setBlindLabelCandidateLabel(candidate,'helpful')">可参考</button><button type="button" class="btn bd bsm" :class="{'on-unhelpful':blindLabelCandidateLabel(candidate)==='unhelpful'}" :aria-pressed="blindLabelCandidateLabel(candidate)==='unhelpful'" @click="setBlindLabelCandidateLabel(candidate,'unhelpful')">不可参考</button></div><span v-else-if="blindLabeling.current.readOnly" class="blind-label-choice" :class="blindLabelCandidateLabel(candidate)">{{blindLabelChoiceLabel(blindLabelCandidateLabel(candidate))}}</span><span v-else class="blind-label-choice on-unhelpful">不可参考</span></div>
                     <div class="blind-label-candidate-content"><div class="blind-label-candidate-content-head"><span>推荐回复</span><span v-if="blindLabelCandidateRecommendedReply(candidate)">阅读后再选择判断结果</span><span v-else>未设置推荐回复，请展开查看正文</span></div><div class="blind-label-candidate-reply"><span v-if="blindLabelCandidateRecommendedReply(candidate)">{{blindLabelCandidateRecommendedReply(candidate)}}</span><span v-else class="blind-label-candidate-reply-empty">暂无推荐回复</span></div><details class="blind-label-candidate-details" @toggle="syncBlindLabelDetailsAria"><summary :aria-controls="'blind-label-detail-'+index" aria-expanded="false"><span>详细知识内容</span><span class="blind-label-candidate-details-toggle">展开查看</span></summary><div class="blind-label-candidate-body" :id="'blind-label-detail-'+index"><div class="blind-label-candidate-detail-text" v-if="blindLabelCandidateDetailText(candidate)">{{blindLabelCandidateDetailText(candidate)}}</div><div class="blind-label-candidate-detail-empty" v-else>暂无详细正文</div><div class="blind-label-candidate-media" v-if="blindLabelCandidateMedia(candidate).length"><button v-for="(media,mediaIndex) in blindLabelCandidateMedia(candidate)" :key="blindLabelCandidateKey(media,mediaIndex)+'-media'" type="button" class="blind-label-media" @click="showFull(childMediaUrl(media),media.type==='video')"><img v-if="media.type==='image'" :src="childMediaUrl(media)" alt="候选图片" loading="lazy" referrerpolicy="no-referrer"><video v-else :src="childMediaUrl(media)" muted preload="metadata" playsinline></video><span>{{mediaPreviewActionLabel(childMediaUrl(media),media.type)}}</span></button></div></div></details></div>
-                    <div v-if="!blindLabeling.current.readOnly && (blindLabelAllNotReferable() || blindLabelCandidateLabel(candidate)==='helpful')" class="blind-label-reason-block">
-                      <div class="blind-label-reason-head"><label :for="'blind-label-reason-'+index">{{blindLabelAllNotReferable()?'不可参考原因':'补充原因（选填）'}} <b v-if="blindLabelAllNotReferable()" class="blind-label-reason-required">*</b></label><span class="hint">{{blindLabelAllNotReferable()?'请选择一个主要原因':'可不填'}}</span></div>
-                      <div :id="'blind-label-reason-'+index" class="blind-label-reason-options" role="group" :aria-label="blindLabelAllNotReferable()?'不可参考原因':'可参考补充原因'"><button v-for="option in blindLabelCandidateReasonOptions(candidate)" :key="option.value" type="button" class="blind-label-reason-option" :class="{on:blindLabelCandidateReasonCode(candidate)===option.value,danger:blindLabelAllNotReferable()}" @click="setBlindLabelCandidateReasonCode(candidate,option.value)">{{option.label}}</button></div>
+                    <div v-if="!blindLabeling.current.readOnly && blindLabelCandidateLabel(candidate)" class="blind-label-reason-block">
+                      <div class="blind-label-reason-head"><label :for="'blind-label-reason-'+index">{{blindLabelCandidateReasonRequired(candidate)?'不可参考原因':'补充原因（选填）'}} <b v-if="blindLabelCandidateReasonRequired(candidate)" class="blind-label-reason-required">*</b></label><span class="hint">{{blindLabelCandidateReasonRequired(candidate)?'请选择一个主要原因':'可不填'}}</span></div>
+                      <div :id="'blind-label-reason-'+index" class="blind-label-reason-options" role="group" :aria-label="blindLabelCandidateReasonRequired(candidate)?'不可参考原因':'可参考补充原因'"><button v-for="option in blindLabelCandidateReasonOptions(candidate)" :key="option.value" type="button" class="blind-label-reason-option" :class="{on:blindLabelCandidateReasonCode(candidate)===option.value,danger:blindLabelCandidateReasonRequired(candidate)}" @click="setBlindLabelCandidateReasonCode(candidate,option.value)">{{option.label}}</button></div>
                       <textarea v-if="blindLabelCandidateReasonCode(candidate)==='other'" class="fi blind-label-reason-other" rows="2" v-model.trim="blindLabeling.current.reasonNotes[blindLabelCandidateKey(candidate,index)]" placeholder="请补充其他原因"></textarea>
-                      <div v-if="blindLabelAllNotReferable() && !blindLabelCandidateReasonCode(candidate)" class="blind-label-reason-error">均不可参考时，每条候选都必须选择原因。</div>
+                      <div v-if="blindLabelCandidateReasonRequired(candidate) && !blindLabelCandidateReasonCode(candidate)" class="blind-label-reason-error">选择“不可参考”后必须选择原因。</div>
                       <div v-else-if="blindLabelCandidateReasonCode(candidate)==='other' && !blindLabelCandidateReasonNote(candidate)" class="blind-label-reason-error">选择“其他”后请填写补充说明。</div>
                     </div>
                     <div v-else-if="blindLabeling.current.readOnly && blindLabelCandidateReasonText(candidate)" class="blind-label-reason-readonly">原因：{{blindLabelCandidateReasonText(candidate)}}</div>
@@ -9538,11 +9538,10 @@ Vue.createApp({
        if (self.blindLabelMissingLabels()) { alert(self.blindLabelSubmissionHint()); return Promise.resolve(false); }
        if (self.blindLabelMissingReasons()) { alert(self.blindLabelSubmissionHint()); return Promise.resolve(false); }
        var id = self.blindLabelAssignmentId(current.assignment);
-       var allNotReferable = self.blindLabelAllNotReferable();
        var annotations = (current.candidates || []).reduce(function(items, candidate, index) {
          var value = self.blindLabelCandidateLabel(candidate);
-         if (!allNotReferable && value !== 'helpful') return items;
-         items.push({candidateRef:self.blindLabelCandidateKey(candidate, index),verdict:allNotReferable ? 'not_referable' : 'referable',reasonCode:self.blindLabelCandidateReasonCode(candidate),reason:self.blindLabelCandidateReasonNote(candidate)});
+         if (value !== 'helpful' && value !== 'unhelpful') return items;
+         items.push({candidateRef:self.blindLabelCandidateKey(candidate, index),verdict:value === 'unhelpful' ? 'not_referable' : 'referable',reasonCode:self.blindLabelCandidateReasonCode(candidate),reason:self.blindLabelCandidateReasonNote(candidate)});
          return items;
        }, []);
        var next = null;
@@ -9613,31 +9612,31 @@ Vue.createApp({
       return value === 'referable' ? 'helpful' : (value === 'not_referable' ? 'unhelpful' : value);
     },
     setBlindLabelCandidateLabel: function(candidate, label) {
-       if (!candidate) return;
+       var current = this.blindLabeling.current;
+       if (!candidate || current.readOnly || current.allNotReferable || (label !== 'helpful' && label !== 'unhelpful')) return;
        var index = Math.max(0, Number(candidate._blind_rank || 1) - 1);
        var key = this.blindLabelCandidateKey(candidate, index);
-       if (!this.blindLabeling.current.labels) this.blindLabeling.current.labels = {};
-       if (label === 'unhelpful') {
-         this.setBlindLabelAllNotReferable(true);
+       var previous = this.blindLabelCandidateLabel(candidate);
+       var labels = current.labels || (current.labels = {});
+       var reasonCodes = current.reasonCodes || (current.reasonCodes = {});
+       var reasonNotes = current.reasonNotes || (current.reasonNotes = {});
+       function clear(key) {
+         delete labels[key];
+         delete reasonCodes[key];
+         delete reasonNotes[key];
+       }
+       if (previous === label) {
+         clear(key);
          return;
        }
-       var labels = this.blindLabeling.current.labels;
-       var reasonCodes = this.blindLabeling.current.reasonCodes || {};
-       var reasonNotes = this.blindLabeling.current.reasonNotes || {};
-       Object.keys(labels).forEach(function(labelKey) {
-         if (labelKey !== key) delete labels[labelKey];
-       });
-       Object.keys(reasonCodes).forEach(function(reasonKey) {
-         if (reasonKey !== key) delete reasonCodes[reasonKey];
-       });
-       Object.keys(reasonNotes).forEach(function(noteKey) {
-         if (noteKey !== key) delete reasonNotes[noteKey];
-       });
-       delete reasonCodes[key];
-       delete reasonNotes[key];
-       this.blindLabeling.current.allNotReferable = false;
-       this.blindLabeling.current.taskReasonCode = '';
-       this.blindLabeling.current.labels[key] = 'helpful';
+       if (label === 'helpful') {
+         Object.keys(labels).forEach(function(other) {
+           if (other !== key && (labels[other] === 'helpful' || labels[other] === 'referable')) clear(other);
+         });
+         current.taskReasonCode = '';
+       }
+       clear(key);
+       labels[key] = label;
      },
      setBlindLabelAllNotReferable: function(enabled) {
        var current = this.blindLabeling.current;
@@ -9689,7 +9688,13 @@ Vue.createApp({
       if (code !== 'other') this.blindLabeling.current.reasonNotes[key] = '';
     },
     blindLabelCandidateReasonRequired: function(candidate) {
-      return this.blindLabelAllNotReferable();
+      return this.blindLabelCandidateLabel(candidate) === 'unhelpful';
+    },
+    blindLabelCandidateReasonMissing: function(candidate) {
+      if (!this.blindLabelCandidateLabel(candidate)) return false;
+      var code = this.blindLabelCandidateReasonCode(candidate);
+      return (this.blindLabelCandidateReasonRequired(candidate) && !code) ||
+        (code === 'other' && !this.blindLabelCandidateReasonNote(candidate));
     },
     blindLabelReasonLabel: function(value) {
       return {
@@ -9748,16 +9753,7 @@ Vue.createApp({
       return !this.blindLabelAllNotReferable() && !this.blindLabelHasReferableCandidate();
     },
     blindLabelMissingReasons: function() {
-      var self = this;
-      var candidates = this.blindLabeling.current.candidates || [];
-      if (this.blindLabelAllNotReferable()) {
-        return candidates.some(function(candidate) {
-          var code = self.blindLabelCandidateReasonCode(candidate);
-          return !code || (code === 'other' && !self.blindLabelCandidateReasonNote(candidate));
-        });
-      }
-      var selected = candidates.find(function(candidate) { return self.blindLabelCandidateLabel(candidate) === 'helpful'; });
-      return !!(selected && self.blindLabelCandidateReasonCode(selected) === 'other' && !self.blindLabelCandidateReasonNote(selected));
+      return (this.blindLabeling.current.candidates || []).some(this.blindLabelCandidateReasonMissing, this);
     },
     blindLabelSubmissionHint: function() {
       var self = this;
@@ -9765,17 +9761,17 @@ Vue.createApp({
       if (!candidates.length) return '当前工单没有可供标注的候选内容。';
       if (this.blindLabelAllNotReferable()) {
         var pendingReasonIndexes = candidates.reduce(function(indexes, candidate, index) {
-          var code = self.blindLabelCandidateReasonCode(candidate);
-          if (!code || (code === 'other' && !self.blindLabelCandidateReasonNote(candidate))) indexes.push(index + 1);
+          if (self.blindLabelCandidateReasonMissing(candidate)) indexes.push(index + 1);
           return indexes;
         }, []);
         if (pendingReasonIndexes.length) return '均不可参考模式下，还需为候选 ' + pendingReasonIndexes.join('、') + ' 选择原因。';
-        return '三条候选均不可参考，已完成三条原因判断，可以提交。';
+        return '全部候选均不可参考，已逐条填写原因，可以提交。';
       }
       var selectedIndex = candidates.findIndex(function(candidate) { return self.blindLabelCandidateLabel(candidate) === 'helpful'; });
       if (selectedIndex === -1) return '请选择一条最相关的候选“可参考”，或点击“均不可参考”。';
-      var hasOtherWithoutNote = (this.blindLabeling.current.candidates || []).some(function(candidate) { return self.blindLabelCandidateReasonCode(candidate) === 'other' && !self.blindLabelCandidateReasonNote(candidate); });
-      if (hasOtherWithoutNote) return '选择“其他”后请填写补充说明。';
+      var needsReason = candidates.findIndex(function(candidate) { return self.blindLabelCandidateReasonRequired(candidate) && !self.blindLabelCandidateReasonCode(candidate); });
+      if (needsReason !== -1) return '请为不可参考的候选 ' + (needsReason + 1) + ' 选择原因。';
+      if (this.blindLabelMissingReasons()) return '选择“其他”后请填写补充说明。';
       return '已选择候选 ' + (selectedIndex + 1) + '，可以提交。';
     },
     blindLabelQuery: function(item) {
