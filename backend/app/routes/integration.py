@@ -4,6 +4,7 @@ import math
 import uuid
 from collections.abc import Iterator
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Literal
 
@@ -108,6 +109,10 @@ from app.services.model_configuration import (
     ModelConfigurationAmbiguousError,
     ModelConfigurationMatch,
     find_exact_model_configuration,
+)
+from app.services.replay_scope_pilot_diagnostics import (
+    ReplayScopeOutcome,
+    record_replay_scope_outcome,
 )
 from app.services.retrieval_quality import (
     latest_retrieval_quality_request_event_ids,
@@ -1698,6 +1703,12 @@ def _standard_search_event_idempotency_key(
 _SERVER_REPLAY_SCOPE_KEY = "server_replay_scope_v1"
 
 
+@dataclass
+class _ReplayScopeAttempt:
+    scope: dict[str, Any] | None = None
+    rejection: ReplayScopeOutcome | None = None
+
+
 def _capture_blind_replay_scope_for(conversation_id: str, *, now: datetime | None = None) -> bool:
     """Fail closed unless a bounded sampling window is active for this conversation."""
     if not settings.BLIND_REPLAY_SCOPE_CAPTURE_ENABLED:
@@ -1720,7 +1731,14 @@ def _capture_blind_replay_scope_for(conversation_id: str, *, now: datetime | Non
         return False
     digest = hashlib.sha256(f"blind-replay-pilot-v1:{conversation_id}".encode("ascii")).digest()
     return int.from_bytes(digest[:8], "big") % 10_000 < basis_points
+
+
 _REPLAY_SCOPE_LAYERS = ("categories", "brands", "models")
+_UNTRUSTED_OUTCOMES = {
+    "categories": ReplayScopeOutcome.UNTRUSTED_CATEGORY,
+    "brands": ReplayScopeOutcome.UNTRUSTED_BRAND,
+    "models": ReplayScopeOutcome.UNTRUSTED_MODEL,
+}
 _EVENT_QUERY_LIMIT = 1000
 
 
@@ -1740,26 +1758,26 @@ def _build_server_replay_scope(
     trusted_keys: dict[str, set[str]],
     top_k_by_origin: dict[str, int],
     score_threshold: float,
-) -> dict[str, Any] | None:
+) -> _ReplayScopeAttempt:
     """Capture only a complete, catalogue-backed scope; never retain raw input."""
     if not 0 < len(body.normalized_question) <= _EVENT_QUERY_LIMIT:
-        return None
+        return _ReplayScopeAttempt(rejection=ReplayScopeOutcome.QUESTION_LENGTH)
     if not math.isfinite(score_threshold):
-        return None
+        return _ReplayScopeAttempt(rejection=ReplayScopeOutcome.NONFINITE_THRESHOLD)
     for layer in _REPLAY_SCOPE_LAYERS:
         keys = applicability_scope[layer]
         if len(keys) > 64 or any(len(key) > 128 for key in keys):
-            return None
+            return _ReplayScopeAttempt(rejection=ReplayScopeOutcome.KEY_LIMIT)
         if not keys <= trusted_keys.get(layer, set()):
             # Dropping unknown keys would give the replay a different filter;
             # retaining them could persist arbitrary caller text or identifiers.
-            return None
-    return {
+            return _ReplayScopeAttempt(rejection=_UNTRUSTED_OUTCOMES[layer])
+    return _ReplayScopeAttempt(scope={
         "business_type": business_type,
         "applicability": {layer: sorted(applicability_scope[layer]) for layer in _REPLAY_SCOPE_LAYERS},
         "top_k_by_origin": dict(top_k_by_origin),
         "score_threshold": score_threshold,
-    }
+    })
 
 
 def _record_standard_search_events(
@@ -1771,7 +1789,7 @@ def _record_standard_search_events(
     request_status: str = "success",
     failure_reason: str = "",
     server_replay_scope: dict[str, Any] | None = None,
-) -> None:
+) -> RetrievalQualityEventBatchResponse | None:
     """Persist one idempotent quality event for each standard-search pool.
 
     The QA plugin historically called ``standard-search`` without the separate
@@ -1849,7 +1867,7 @@ def _record_standard_search_events(
                 )
             )
         if payloads:
-            _store_retrieval_quality_events(
+            return _store_retrieval_quality_events(
                 RetrievalQualityEventBatch(items=payloads),
                 db,
                 server_replay_scope=server_replay_scope,
@@ -1865,6 +1883,18 @@ def _record_standard_search_events(
             db.rollback()
         except Exception:
             pass
+    return None
+
+
+def _replay_scope_write_outcome(result: RetrievalQualityEventBatchResponse | None) -> ReplayScopeOutcome:
+    expected = len(STANDARD_SEARCH_KNOWLEDGE_ORIGINS)
+    if result is None or result.recorded + result.reused != expected:
+        return ReplayScopeOutcome.TELEMETRY_FAILED
+    if result.recorded == expected:
+        return ReplayScopeOutcome.STORED
+    if result.reused == expected:
+        return ReplayScopeOutcome.REUSED
+    return ReplayScopeOutcome.PARTIALLY_REUSED
 
 
 def _telemetry_candidate_event(
@@ -2183,12 +2213,14 @@ def search_standard_provider_knowledge(
             model_configuration=model_configuration,
         )
     runtime_config = get_active_runtime_values(db)
-    capture = {} if _capture_blind_replay_scope_for(body.conversation_id) else None
+    capture = _ReplayScopeAttempt() if _capture_blind_replay_scope_for(body.conversation_id) else None
     try:
         ranked_by_origin, returned_by_origin, score_threshold = rank_standard_semantic_request(
-            db, body, runtime_config=runtime_config, capture_scope_out=capture,
+            db, body, runtime_config=runtime_config, capture_attempt=capture,
         )
     except EmbeddingServiceUnavailable as exc:
+        if capture is not None:
+            record_replay_scope_outcome(ReplayScopeOutcome.EMBEDDING_UNAVAILABLE)
         _record_standard_search_events(
             db,
             body=body,
@@ -2220,16 +2252,22 @@ def search_standard_provider_knowledge(
         for item, score in returned_by_origin[origin]
     ]
     # A search that crosses the pilot deadline must not emit new scope evidence.
-    if capture and not _capture_blind_replay_scope_for(body.conversation_id):
-        capture = None
-    _record_standard_search_events(
+    if (
+        capture is not None
+        and capture.scope is not None
+        and not _capture_blind_replay_scope_for(body.conversation_id)
+    ):
+        capture = _ReplayScopeAttempt(rejection=ReplayScopeOutcome.WINDOW_CLOSED)
+    recorded = _record_standard_search_events(
         db,
         body=body,
         candidates_by_origin=ranked_by_origin,
         score_threshold=score_threshold,
         request_status="success" if candidates else "no_match",
-        server_replay_scope=capture or None,
+        server_replay_scope=capture.scope if capture is not None else None,
     )
+    if capture is not None:
+        record_replay_scope_outcome(capture.rejection or _replay_scope_write_outcome(recorded))
     return IntegrationStandardSearchResponse(
         conversation_id=body.conversation_id,
         request_id=body.request_id,
@@ -2310,10 +2348,10 @@ class StandardSemanticScopeMismatch(ValueError):
 def rank_standard_semantic_request(
     db: Session, body: IntegrationStandardSearchRequest, *, runtime_config: dict[str, Any],
     expected_scope: dict[str, Any] | None = None,
-    capture_scope_out: dict[str, Any] | None = None,
+    capture_attempt: _ReplayScopeAttempt | None = None,
 ) -> tuple[dict[str, list[tuple[Knowledge, float]]], dict[str, list[tuple[Knowledge, float]]], float]:
     """Shared ranking and filtering only; never records retrieval events."""
-    trusted = {} if capture_scope_out is not None else None
+    trusted = {} if capture_attempt is not None else None
     scope = resolve_standard_semantic_search_scope(
         body, runtime_config=runtime_config, trusted_keys_out=trusted,
     )
@@ -2343,14 +2381,13 @@ def rank_standard_semantic_request(
         ][:top_k_by_origin[origin]]
         for origin, ranked in ranked_by_origin.items()
     }
-    if capture_scope_out is not None and trusted is not None:
-        server_replay_scope = _build_server_replay_scope(
+    if capture_attempt is not None and trusted is not None:
+        built = _build_server_replay_scope(
             body, scope["business_type"], applicability_scope, trusted,
             top_k_by_origin, score_threshold,
         )
-        capture_scope_out.clear()
-        if server_replay_scope is not None:
-            capture_scope_out.update(server_replay_scope)
+        capture_attempt.scope = built.scope
+        capture_attempt.rejection = built.rejection
     return ranked_by_origin, returned_by_origin, score_threshold
 
 
