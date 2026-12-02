@@ -1696,6 +1696,30 @@ def _standard_search_event_idempotency_key(
 
 
 _SERVER_REPLAY_SCOPE_KEY = "server_replay_scope_v1"
+
+
+def _capture_blind_replay_scope_for(conversation_id: str, *, now: datetime | None = None) -> bool:
+    """Fail closed unless a bounded sampling window is active for this conversation."""
+    if not settings.BLIND_REPLAY_SCOPE_CAPTURE_ENABLED:
+        return False
+    configured_bps = settings.BLIND_REPLAY_SCOPE_CAPTURE_PILOT_BPS
+    if not (1 <= len(configured_bps) <= 3 and configured_bps.isascii() and configured_bps.isdecimal()):
+        return False
+    basis_points = int(configured_bps)
+    if not 1 <= basis_points <= 100:
+        return False
+    try:
+        start = datetime.fromisoformat(settings.BLIND_REPLAY_SCOPE_CAPTURE_PILOT_START_UTC)
+        end = datetime.fromisoformat(settings.BLIND_REPLAY_SCOPE_CAPTURE_PILOT_END_UTC)
+    except ValueError:
+        return False
+    if start.utcoffset() != timedelta(0) or end.utcoffset() != timedelta(0):
+        return False
+    now = datetime.now(timezone.utc) if now is None else now
+    if not start <= now < end or end - start > timedelta(hours=24):
+        return False
+    digest = hashlib.sha256(f"blind-replay-pilot-v1:{conversation_id}".encode("ascii")).digest()
+    return int.from_bytes(digest[:8], "big") % 10_000 < basis_points
 _REPLAY_SCOPE_LAYERS = ("categories", "brands", "models")
 _EVENT_QUERY_LIMIT = 1000
 
@@ -2159,7 +2183,7 @@ def search_standard_provider_knowledge(
             model_configuration=model_configuration,
         )
     runtime_config = get_active_runtime_values(db)
-    capture = {} if settings.BLIND_REPLAY_SCOPE_CAPTURE_ENABLED else None
+    capture = {} if _capture_blind_replay_scope_for(body.conversation_id) else None
     try:
         ranked_by_origin, returned_by_origin, score_threshold = rank_standard_semantic_request(
             db, body, runtime_config=runtime_config, capture_scope_out=capture,
@@ -2195,6 +2219,9 @@ def search_standard_provider_knowledge(
         for origin in STANDARD_SEARCH_KNOWLEDGE_ORIGINS
         for item, score in returned_by_origin[origin]
     ]
+    # A search that crosses the pilot deadline must not emit new scope evidence.
+    if capture and not _capture_blind_replay_scope_for(body.conversation_id):
+        capture = None
     _record_standard_search_events(
         db,
         body=body,

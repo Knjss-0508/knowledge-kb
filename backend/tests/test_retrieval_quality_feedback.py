@@ -6,6 +6,7 @@ from app.core.config import settings
 from app.models.integration import RetrievalQualityEvent
 from app.routes.integration import (
     _SERVER_REPLAY_SCOPE_KEY,
+    _capture_blind_replay_scope_for,
     _retrieval_candidate_snapshot,
     _retrieval_event_sort_key,
     _retrieval_feedback_dimensions,
@@ -29,6 +30,18 @@ from pydantic import ValidationError
 from sqlalchemy import create_engine, select
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import sessionmaker
+
+
+_PILOT_START = datetime(2026, 12, 2, 8, tzinfo=timezone.utc)
+_PILOT_END = _PILOT_START + timedelta(hours=1)
+_PILOT_CONVERSATION = "202612020119"  # bucket 73
+_OUTSIDE_PILOT_CONVERSATION = "202611300001"  # bucket 6787
+_PILOT_CONFIG = {
+    "BLIND_REPLAY_SCOPE_CAPTURE_ENABLED": True,
+    "BLIND_REPLAY_SCOPE_CAPTURE_PILOT_BPS": "100",
+    "BLIND_REPLAY_SCOPE_CAPTURE_PILOT_START_UTC": _PILOT_START.isoformat(),
+    "BLIND_REPLAY_SCOPE_CAPTURE_PILOT_END_UTC": _PILOT_END.isoformat(),
+}
 
 
 class RetrievalQualityFeedbackTests(unittest.TestCase):
@@ -178,6 +191,27 @@ class RetrievalQualityFeedbackTests(unittest.TestCase):
             "technical_failure",
         )
 
+    def test_pilot_sampling_fails_closed_and_expires(self):
+        with patch.multiple(settings, **_PILOT_CONFIG):
+            self.assertTrue(_capture_blind_replay_scope_for(_PILOT_CONVERSATION, now=_PILOT_START))
+            self.assertFalse(_capture_blind_replay_scope_for(_PILOT_CONVERSATION, now=_PILOT_START - timedelta(seconds=1)))
+            self.assertFalse(_capture_blind_replay_scope_for(_PILOT_CONVERSATION, now=_PILOT_END))
+            self.assertFalse(_capture_blind_replay_scope_for(_OUTSIDE_PILOT_CONVERSATION, now=_PILOT_START))
+        for overrides in (
+            {"BLIND_REPLAY_SCOPE_CAPTURE_ENABLED": False},
+            {"BLIND_REPLAY_SCOPE_CAPTURE_PILOT_BPS": "0"},
+            {"BLIND_REPLAY_SCOPE_CAPTURE_PILOT_BPS": "73"},
+            {"BLIND_REPLAY_SCOPE_CAPTURE_PILOT_BPS": "101"},
+            {"BLIND_REPLAY_SCOPE_CAPTURE_PILOT_BPS": "1%"},
+            {"BLIND_REPLAY_SCOPE_CAPTURE_PILOT_START_UTC": ""},
+            {"BLIND_REPLAY_SCOPE_CAPTURE_PILOT_END_UTC": ".invalid"},
+            {"BLIND_REPLAY_SCOPE_CAPTURE_PILOT_END_UTC": "2026-12-03T09:00:00+00:00"},
+            {"BLIND_REPLAY_SCOPE_CAPTURE_PILOT_END_UTC": "2026-12-02T09:00:00"},
+            {"BLIND_REPLAY_SCOPE_CAPTURE_PILOT_END_UTC": "2026-12-02T17:00:00+08:00"},
+        ):
+            with self.subTest(**overrides), patch.multiple(settings, **(_PILOT_CONFIG | overrides)):
+                self.assertFalse(_capture_blind_replay_scope_for(_PILOT_CONVERSATION, now=_PILOT_START))
+
     def test_replay_scope_is_opt_in_and_only_captures_actual_catalogue_filters(self):
         cache = {"options_by_business_type": {"self_operated": {
             "applicable_categories": [{"id": "101", "name": "手机"}],
@@ -188,7 +222,7 @@ class RetrievalQualityFeedbackTests(unittest.TestCase):
             ],
         }}}
         base = {
-            "conversationId": "202611300001",
+            "conversationId": _PILOT_CONVERSATION,
             "questionFormId": "202611300002",
             "normalizedQuestion": "屏幕漏光如何判断",
             "productType": "手机",
@@ -198,7 +232,10 @@ class RetrievalQualityFeedbackTests(unittest.TestCase):
         }
         cases = {
             "enabled": (True, {}, True),
+            "same-conversation-new-request": (True, {}, True),
             "disabled": (False, {}, False),
+            "outside-pilot": (True, {"conversationId": _OUTSIDE_PILOT_CONVERSATION}, False),
+            "crossed-deadline": (True, {}, False),
             "untrusted-input": (True, {"modelId": "13800138000"}, False),
             "other-category": (True, {"modelId": "99"}, False),
             "long-question": (True, {"normalizedQuestion": "原" * 1001}, False),
@@ -206,11 +243,15 @@ class RetrievalQualityFeedbackTests(unittest.TestCase):
         for request_id, (enabled, overrides, expect_capture) in cases.items():
             with (
                 self.subTest(request=request_id),
-                patch.object(settings, "BLIND_REPLAY_SCOPE_CAPTURE_ENABLED", enabled),
+                patch.multiple(settings, **(_PILOT_CONFIG | {"BLIND_REPLAY_SCOPE_CAPTURE_ENABLED": enabled})),
+                patch("app.routes.integration.datetime", wraps=datetime) as clock,
                 patch("app.routes.integration._read_manhattan_cache", return_value=cache),
                 patch("app.routes.integration.search_embeddings", return_value=[]) as search,
                 patch("app.routes.integration.get_active_runtime_values", return_value={}),
             ):
+                clock.now.return_value = _PILOT_START
+                if request_id == "crossed-deadline":
+                    clock.now.side_effect = [_PILOT_START, _PILOT_END]
                 body = IntegrationStandardSearchRequest.model_validate({
                     **base, "requestId": request_id, **overrides,
                 })
@@ -258,7 +299,7 @@ class RetrievalQualityFeedbackTests(unittest.TestCase):
             "normalizedQuestion": "屏幕漏光如何判断",
         })
         with (
-            patch.object(settings, "BLIND_REPLAY_SCOPE_CAPTURE_ENABLED", True),
+            patch("app.routes.integration._capture_blind_replay_scope_for", return_value=True),
             patch("app.routes.integration._read_manhattan_cache", return_value={}),
             patch("app.routes.integration.search_embeddings", side_effect=EmbeddingServiceUnavailable("test")),
             patch("app.routes.integration.get_active_runtime_values", return_value={}),
@@ -286,7 +327,7 @@ class RetrievalQualityFeedbackTests(unittest.TestCase):
             ],
         }
         with (
-            patch.object(settings, "BLIND_REPLAY_SCOPE_CAPTURE_ENABLED", True),
+            patch("app.routes.integration._capture_blind_replay_scope_for", return_value=True),
             patch("app.routes.integration._read_manhattan_cache", return_value=cache),
             patch("app.routes.integration.search_embeddings", return_value=[]) as search,
             patch("app.routes.integration.get_active_runtime_values", return_value={}),
