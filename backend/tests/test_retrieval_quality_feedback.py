@@ -6,6 +6,7 @@ from app.core.config import settings
 from app.models.integration import RetrievalQualityEvent
 from app.routes.integration import (
     _SERVER_REPLAY_SCOPE_KEY,
+    _build_server_replay_scope,
     _capture_blind_replay_scope_for,
     _retrieval_candidate_snapshot,
     _retrieval_event_sort_key,
@@ -25,6 +26,7 @@ from app.schemas.integration import (
     RetrievalQualityEventPayload,
 )
 from app.services.embedding import EmbeddingServiceUnavailable
+from app.services.replay_scope_pilot_diagnostics import ReplayScopeOutcome
 from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy import create_engine, select
@@ -231,16 +233,18 @@ class RetrievalQualityFeedbackTests(unittest.TestCase):
             "candidatePoolLimit": 12,
         }
         cases = {
-            "enabled": (True, {}, True),
-            "same-conversation-new-request": (True, {}, True),
-            "disabled": (False, {}, False),
-            "outside-pilot": (True, {"conversationId": _OUTSIDE_PILOT_CONVERSATION}, False),
-            "crossed-deadline": (True, {}, False),
-            "untrusted-input": (True, {"modelId": "13800138000"}, False),
-            "other-category": (True, {"modelId": "99"}, False),
-            "long-question": (True, {"normalizedQuestion": "原" * 1001}, False),
+            "enabled": (True, {}, ReplayScopeOutcome.STORED),
+            "same-conversation-new-request": (True, {}, ReplayScopeOutcome.STORED),
+            "disabled": (False, {}, None),
+            "outside-pilot": (True, {"conversationId": _OUTSIDE_PILOT_CONVERSATION}, None),
+            "crossed-deadline": (True, {}, ReplayScopeOutcome.WINDOW_CLOSED),
+            "untrusted-category": (True, {"categoryId": "unknown-category"}, ReplayScopeOutcome.UNTRUSTED_CATEGORY),
+            "untrusted-brand": (True, {"brandId": "unknown-brand"}, ReplayScopeOutcome.UNTRUSTED_BRAND),
+            "untrusted-input": (True, {"modelId": "13800138000"}, ReplayScopeOutcome.UNTRUSTED_MODEL),
+            "other-category": (True, {"modelId": "99"}, ReplayScopeOutcome.UNTRUSTED_MODEL),
+            "long-question": (True, {"normalizedQuestion": "原" * 1001}, ReplayScopeOutcome.QUESTION_LENGTH),
         }
-        for request_id, (enabled, overrides, expect_capture) in cases.items():
+        for request_id, (enabled, overrides, outcome) in cases.items():
             with (
                 self.subTest(request=request_id),
                 patch.multiple(settings, **(_PILOT_CONFIG | {"BLIND_REPLAY_SCOPE_CAPTURE_ENABLED": enabled})),
@@ -248,6 +252,7 @@ class RetrievalQualityFeedbackTests(unittest.TestCase):
                 patch("app.routes.integration._read_manhattan_cache", return_value=cache),
                 patch("app.routes.integration.search_embeddings", return_value=[]) as search,
                 patch("app.routes.integration.get_active_runtime_values", return_value={}),
+                patch("app.routes.integration.record_replay_scope_outcome") as diagnostic,
             ):
                 clock.now.return_value = _PILOT_START
                 if request_id == "crossed-deadline":
@@ -259,11 +264,15 @@ class RetrievalQualityFeedbackTests(unittest.TestCase):
                     body, body.conversation_id, body.request_id, self.db, None,
                 )
                 self.assertEqual(response.status, "no_match")
+                if outcome is None:
+                    diagnostic.assert_not_called()
+                else:
+                    diagnostic.assert_called_once_with(outcome)
                 events = self.db.query(RetrievalQualityEvent).filter_by(request_id=request_id).all()
                 self.assertEqual(len(events), 2)
                 for event in events:
                     captured = event.event_metadata.get(_SERVER_REPLAY_SCOPE_KEY)
-                    if not expect_capture:
+                    if outcome != ReplayScopeOutcome.STORED:
                         self.assertIsNone(captured)
                         continue
                     first_search = search.call_args_list[0].kwargs
@@ -282,6 +291,57 @@ class RetrievalQualityFeedbackTests(unittest.TestCase):
                     })
                     self.assertEqual(captured["applicability"]["models"], ["17", "iphone17e"])
                     self.assertNotIn(_SERVER_REPLAY_SCOPE_KEY, _retrieval_request_payload([event])["event_metadata"])
+
+    def test_capture_reports_bounds_without_serializing_untrusted_fields(self):
+        body = IntegrationStandardSearchRequest.model_validate({
+            "conversationId": _PILOT_CONVERSATION, "requestId": "scope-bounds",
+            "normalizedQuestion": "问" * 1000,
+        })
+        for layer_keys, threshold, expected in (
+            (set(), float("nan"), ReplayScopeOutcome.NONFINITE_THRESHOLD),
+            ({"x" * 129}, 0.7, ReplayScopeOutcome.KEY_LIMIT),
+            ({str(i) for i in range(65)}, 0.7, ReplayScopeOutcome.KEY_LIMIT),
+            ({"x" * 128}, 0.7, None),
+        ):
+            with self.subTest(expected=expected):
+                applicability = {"categories": layer_keys, "brands": set(), "models": set()}
+                attempt = _build_server_replay_scope(body, "self_operated", applicability, applicability, {}, threshold)
+                self.assertEqual(attempt.rejection, expected)
+                self.assertEqual(attempt.scope is not None, expected is None)
+
+    def test_sampled_capture_diagnostics_distinguish_reuse_and_storage_failure(self):
+        body = IntegrationStandardSearchRequest.model_validate({
+            "conversationId": _PILOT_CONVERSATION, "requestId": "idempotent-pilot",
+            "normalizedQuestion": "问题",
+        })
+        def search():
+            return search_standard_provider_knowledge(body, body.conversation_id, body.request_id, self.db, None)
+
+        with (
+            patch("app.routes.integration._capture_blind_replay_scope_for", return_value=False),
+            patch("app.routes.integration._read_manhattan_cache", return_value={}),
+            patch("app.routes.integration.search_embeddings", return_value=[]),
+            patch("app.routes.integration.get_active_runtime_values", return_value={}),
+        ):
+            self.assertEqual(search().status, "no_match")
+            # Keep one previously stored row to simulate partial idempotency.
+            self.db.delete(self.db.query(RetrievalQualityEvent).filter_by(source_kind="standard").one())
+            self.db.commit()
+            with (
+                patch("app.routes.integration._capture_blind_replay_scope_for", return_value=True),
+                patch("app.routes.integration.record_replay_scope_outcome") as diagnostic,
+            ):
+                self.assertEqual(search().status, "no_match")
+                diagnostic.assert_called_once_with(ReplayScopeOutcome.PARTIALLY_REUSED)
+                diagnostic.reset_mock()
+                self.assertEqual(search().status, "no_match")
+                diagnostic.assert_called_once_with(ReplayScopeOutcome.REUSED)
+                events = self.db.query(RetrievalQualityEvent).all()
+                self.assertEqual(sum(_SERVER_REPLAY_SCOPE_KEY in row.event_metadata for row in events), 1)
+                diagnostic.reset_mock()
+                with patch("app.routes.integration._store_retrieval_quality_events", side_effect=RuntimeError):
+                    self.assertEqual(search().status, "no_match")
+                diagnostic.assert_called_once_with(ReplayScopeOutcome.TELEMETRY_FAILED)
 
     def test_capture_key_is_reserved_and_failed_requests_have_no_scope(self):
         injected = self._payload(
@@ -303,11 +363,13 @@ class RetrievalQualityFeedbackTests(unittest.TestCase):
             patch("app.routes.integration._read_manhattan_cache", return_value={}),
             patch("app.routes.integration.search_embeddings", side_effect=EmbeddingServiceUnavailable("test")),
             patch("app.routes.integration.get_active_runtime_values", return_value={}),
+            patch("app.routes.integration.record_replay_scope_outcome") as diagnostic,
         ):
             response = search_standard_provider_knowledge(
                 body, body.conversation_id, body.request_id, self.db, None,
             )
         self.assertEqual(response.status_code, 503)
+        diagnostic.assert_called_once_with(ReplayScopeOutcome.EMBEDDING_UNAVAILABLE)
         events = self.db.query(RetrievalQualityEvent).filter_by(request_id=body.request_id).all()
         self.assertEqual(len(events), 2)
         self.assertTrue(all(_SERVER_REPLAY_SCOPE_KEY not in event.event_metadata for event in events))
