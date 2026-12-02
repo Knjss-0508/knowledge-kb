@@ -62,6 +62,9 @@ class Settings(BaseSettings):
     RETRIEVAL_API_KEY: str = ""
     # Opt-in: retain only catalogue-backed effective scopes on server search events.
     BLIND_REPLAY_SCOPE_CAPTURE_ENABLED: bool = False
+    BLIND_REPLAY_SCOPE_CAPTURE_PILOT_BPS: str = "0"
+    BLIND_REPLAY_SCOPE_CAPTURE_PILOT_START_UTC: str = ""
+    BLIND_REPLAY_SCOPE_CAPTURE_PILOT_END_UTC: str = ""
     # Answer Hub is contacted only by the backend; browser clients never receive this key.
     # Keep the legacy names while deployments migrate to the API-prefixed names.
     ANSWER_HUB_BASE_URL: str = ""
