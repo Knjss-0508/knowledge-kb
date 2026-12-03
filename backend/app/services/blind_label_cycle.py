@@ -98,8 +98,8 @@ def _discover(db, *, scan_limit, cursor, category_id, diagnose, ai_limit) -> tup
                 "draft_id": key, "state": "needs_editor", "work_order_id": order,
                 "review_id": review["id"], "evidence_version": version, "issue": issue,
                 "action": "review_existing_knowledge" if issue == "knowledge_issue" else "collect_missing_knowledge",
-                # The review has not attested to the precise affected article or new facts.
-                "knowledge_id": None, "proposed_content": None,
+                # Only carry the explicitly reviewed target, never infer it or invent new facts.
+                "knowledge_id": review.get("knowledge_id"), "proposed_content": None,
             })
     return {
         "scanned": page["scanned"], "next_cursor": page["next_cursor"],

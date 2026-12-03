@@ -77,6 +77,8 @@ def test_learning_review_form_submits_expected_revision_after_human_action() -> 
     assert "证据有变 · 待重新确认" in FRONTEND
     assert 'list="blind-learning-ranking-candidates"' in FRONTEND
     assert "正确知识 ID（原检索候选）" in FRONTEND
+    assert "待修订知识（仅同版盲标候选）" in FRONTEND
+    assert "['retrieval_missed','ranking','answer_issue','knowledge_issue'].indexOf(issue)" in FRONTEND
 
 
 def test_learning_review_can_open_exact_internal_order_without_paging() -> None:
