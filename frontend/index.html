@@ -1703,6 +1703,12 @@
                 <label v-else-if="['retrieval_missed','answer_issue'].indexOf(blindLabeling.learning.editor.issueType)!==-1"><span>正确知识 ID（已发布）</span>
                   <input class="inp" required maxlength="64" v-model.trim="blindLabeling.learning.editor.knowledgeId">
                 </label>
+                <label v-else-if="blindLabeling.learning.editor.issueType==='knowledge_issue'"><span>待修订知识（仅同版盲标候选）</span>
+                  <select class="inp" v-model="blindLabeling.learning.editor.knowledgeId">
+                    <option value="">仅记录问题，暂不指定</option>
+                    <option v-for="candidate in blindLabeling.learning.editor.sample.candidates.filter(function(row){return row.knowledge_id && row.knowledge_state==='snapshot_matches';})" :key="candidate.candidate_ref" :value="candidate.knowledge_id">候选 {{candidate.rank}} · {{candidate.knowledge_id}}</option>
+                  </select>
+                </label>
                 <label v-if="blindLabeling.learning.editor.issueType==='answer_issue'"><span>预期答复要点（请勿填写姓名、手机号等个人信息）</span>
                   <textarea class="fi" required maxlength="1000" rows="3" v-model.trim="blindLabeling.learning.editor.expectedAnswer"></textarea>
                 </label>
@@ -9525,7 +9531,7 @@ Vue.createApp({
       var issue = editor.issueType;
       var payload = {
         evidence_version:editor.sample.evidence_version, previous_review_id:editor.reviewId, issue_type:issue,
-        knowledge_id:['retrieval_missed','ranking','answer_issue'].indexOf(issue)!==-1 ? editor.knowledgeId : null,
+        knowledge_id:['retrieval_missed','ranking','answer_issue','knowledge_issue'].indexOf(issue)!==-1 ? (editor.knowledgeId || null) : null,
         expected_answer:issue==='answer_issue' ? editor.expectedAnswer : ''
       };
       editor.saving = true;

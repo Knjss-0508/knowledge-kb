@@ -339,7 +339,12 @@ def save_learning_review(db: Session, work_order_id: str, body: BlindLabelLearni
         raise LearningReviewError(422, "原工单缺少可回放的问题，不能确认为回放样本。")
     version = _knowledge_version(knowledge.get(body.knowledge_id))
     if body.knowledge_id and not version:
-        raise LearningReviewError(422, "指定的正确知识不存在或尚未发布。")
+        raise LearningReviewError(422, "指定的知识不存在或尚未发布。")
+    if body.issue_type == "knowledge_issue" and body.knowledge_id and not any(
+        row["knowledge_id"] == body.knowledge_id and row["knowledge_state"] == "snapshot_matches"
+        for row in evidence["candidates"]
+    ):
+        raise LearningReviewError(422, "修订目标必须是仍与盲标快照一致的已发布候选。")
     if body.issue_type in {"ranking", "retrieval_missed"}:
         in_frozen = body.knowledge_id in {item["knowledge_id"] for item in evidence["candidates"]}
         was_retrieved = in_frozen or body.knowledge_id in _original_retrieval_ids(db, work_order_id)

@@ -467,6 +467,35 @@ def test_learning_review_rejects_changed_evidence_and_retired_orders(db):
     assert db.query(BlindLabelLearningReview).count() == 0
 
 
+def test_content_review_binds_explicit_same_snapshot_without_enabling_replay(db):
+    from app.routes.blind_labeling import put_learning_sample_review
+    from app.schemas.blind_labeling import BlindLabelLearningReviewInput
+    from app.services.blind_label_learning import preview_learning_samples
+
+    order = _work_order_for_sample_preview(db, "content-review")
+    _finish_for_sample_preview(db, order, choice="c2")
+    db.add(Knowledge(id="outside", title="无关知识", category_id="cat-phone",
+                     knowledge_origin="business_accumulation", business_type="aggregated",
+                     content={"value": "示例"}, status=KnowledgeStatus.PUBLISHED, created_by="test"))
+    db.commit()
+    actor = User(id="u1", role="super_admin")
+    preview, = preview_learning_samples(db)["items"]
+    body = BlindLabelLearningReviewInput(
+        issue_type="knowledge_issue", evidence_version=preview["evidence_version"], previous_review_id=None,
+        knowledge_id="outside",
+    )
+    with pytest.raises(HTTPException) as exc:
+        put_learning_sample_review(order.id, body, db, actor)
+    assert exc.value.status_code == 422
+
+    candidate = next(row for row in preview["candidates"] if row["knowledge_state"] == "snapshot_matches")
+    saved = put_learning_sample_review(order.id, body.model_copy(update={"knowledge_id": candidate["knowledge_id"]}), db, actor)
+    assert saved["review_status"] == "confirmed"
+    assert saved["replay_eligible"] is False
+    review = db.get(BlindLabelLearningReview, saved["review"]["id"])
+    assert (review.knowledge_id, review.knowledge_version) == (candidate["knowledge_id"], candidate["knowledge_version"])
+
+
 def test_learning_review_can_record_ranking_for_an_original_candidate_outside_frozen_three(db):
     from app.routes.blind_labeling import put_learning_sample_review
     from app.schemas.blind_labeling import BlindLabelLearningReviewInput

@@ -22,8 +22,8 @@ class BlindLabelLearningReviewInput(BaseModel):
     def require_review_evidence(self):
         if self.issue_type in REPLAY_ISSUE_TYPES and not self.knowledge_id:
             raise ValueError("回放样本必须关联正确且已发布的知识")
-        if self.issue_type not in REPLAY_ISSUE_TYPES and self.knowledge_id:
-            raise ValueError("仅可回放类型需要指定正确知识")
+        if self.issue_type not in REPLAY_ISSUE_TYPES and self.issue_type != "knowledge_issue" and self.knowledge_id:
+            raise ValueError("只有回放或知识内容问题可以指定知识")
         if self.issue_type == "answer_issue" and not self.expected_answer:
             raise ValueError("答复问题必须填写脱敏后的预期答复要点")
         if self.issue_type != "answer_issue" and self.expected_answer:
