@@ -274,6 +274,23 @@ def freeze_work_order_snapshot(db: Session, event: RetrievalQualityEvent) -> dic
     }
 
 
+def build_blind_work_order(event: RetrievalQualityEvent, snapshot: dict[str, Any]) -> BlindLabelWorkOrder:
+    """Construct, but do not persist, a blind work order from its exact source."""
+    first = snapshot["candidates"][0]
+    return BlindLabelWorkOrder(
+        id=_new_id("wo"),
+        conversation_id=str(event.conversation_id or "").strip()[:128],
+        question_form_id=str(event.question_form_id or "").strip()[:64],
+        source_event_id=event.id,
+        query_text=snapshot["query"],
+        category_id=first.get("category_id"),
+        category_name=first.get("category_name") or None,
+        candidate_snapshot=snapshot["candidates"],
+        assignment_limit=BLIND_LABEL_MAX_ASSIGNMENTS,
+        source_created_at=event.created_at,
+    )
+
+
 # 会话号判定快照：派发/建单时用来「不再派发已确证只当过会话号的工单」。
 # 两层来源（worker 写的状态文件 + 访问日志尾部），读取有界，任何失败都只让集合
 # 变小 —— 也就是少拦一点，绝不让建单或派发因为读日志出错而失败。
@@ -485,19 +502,7 @@ def ensure_work_orders(
         candidates = snapshot["candidates"]
         if not _top1_score_is_eligible(candidates):
             continue
-        first = candidates[0] if candidates else {}
-        work_order = BlindLabelWorkOrder(
-            id=_new_id("wo"),
-            conversation_id=conversation_id[:128],
-            question_form_id=question_form_id[:64],
-            source_event_id=event.id,
-            query_text=snapshot["query"],
-            category_id=first.get("category_id"),
-            category_name=first.get("category_name") or None,
-            candidate_snapshot=candidates,
-            assignment_limit=BLIND_LABEL_MAX_ASSIGNMENTS,
-            source_created_at=event.created_at,
-        )
+        work_order = build_blind_work_order(event, snapshot)
         try:
             with db.begin_nested():
                 db.add(work_order)
