@@ -153,6 +153,68 @@ class KnowledgeUpdate(BaseModel):
         return value
 
 
+class KnowledgeMergeRequest(BaseModel):
+    """把多条同类知识整合成一个知识点。"""
+
+    duplicate_ids: list[str] = Field(
+        ...,
+        min_length=1,
+        description="要并入主知识的条目 ID 列表",
+    )
+    title: Optional[str] = Field(
+        None,
+        max_length=256,
+        description="整合后的主标题；不填时自动提取共同知识点",
+    )
+    subtitles: Optional[list[str]] = Field(
+        None,
+        description="整合后的副标题列表；不填时自动带入所有原标题和问法",
+    )
+    content: Any = Field(
+        None,
+        description="整合后的正文；不填时按主知识优先自动合并",
+    )
+    recommended_reply: Optional[str] = Field(
+        None,
+        max_length=4000,
+        description="整合后的唯一推荐回复；不填时自动选择信息量最大的一条",
+    )
+
+
+class KnowledgeMergeCandidate(BaseModel):
+    id: str
+    title: str
+    subtitles: list[str] = Field(default_factory=list)
+    status: str
+    knowledge_origin: str
+    business_type: str
+    category_id: Optional[str] = None
+    similarity: Optional[float] = None
+    match_type: str = "semantic"
+    recommended_reply: str = ""
+    created_at: Optional[datetime] = None
+
+
+class KnowledgeMergeCandidatesResponse(BaseModel):
+    primary_id: str
+    suggested_title: str
+    items: list[KnowledgeMergeCandidate] = Field(default_factory=list)
+
+
+class KnowledgeMergePreview(BaseModel):
+    primary_id: str
+    duplicate_ids: list[str] = Field(default_factory=list)
+    title: str
+    subtitles: list[str] = Field(default_factory=list)
+    content: Any
+    recommended_reply: str
+    applicable_scenes: list[Any] = Field(default_factory=list)
+    applicable_categories: list[Any] = Field(default_factory=list)
+    applicable_brands: list[Any] = Field(default_factory=list)
+    applicable_models: list[Any] = Field(default_factory=list)
+    related_standard_items: list[Any] = Field(default_factory=list)
+
+
 class ModelConfigurationUpdate(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,

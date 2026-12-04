@@ -850,7 +850,7 @@
             <td style="font-family:monospace;color:#86909c">{{r.id}}</td>
             <td class="knowledge-title-col" style="font-weight:500">{{r.title}}</td>
             <td><span class="tg tg-l">{{knowledgeOriginLabel(r.knowledge_origin)}}</span></td>
-            <td><div class="status-cell"><span class="tg" :class="{'tg-d':r.status==='draft','tg-r':r.status==='review','tg-p':r.status==='published','tg-x':r.status==='deprecated'}">{{sl(r.status)}}</span><span class="tg tg-r" v-if="r.status==='review' && r.deduplication_metadata && r.deduplication_metadata.action==='review_duplicate'" title="检测到语义相近的已有知识，请在审核时确认是否合并">疑似重复 {{dedupMatchIds(r)}}</span></div></td>
+            <td><div class="status-cell"><span class="tg" :class="{'tg-d':r.status==='draft','tg-r':r.status==='review','tg-p':r.status==='published','tg-x':r.status==='deprecated'}">{{sl(r.status)}}</span><span class="tg tg-d" v-if="isMergedKnowledge(r)" :title="'已并入 ' + r.deduplication_metadata.merge.merged_into">已并入 {{r.deduplication_metadata.merge.merged_into}}</span><span class="tg tg-r" v-if="r.status==='review' && r.deduplication_metadata && r.deduplication_metadata.action==='review_duplicate'" title="检测到语义相近的已有知识，请在审核时确认是否合并">疑似重复 {{dedupMatchIds(r)}}</span></div></td>
             <td class="import-validation-cell">
               <div class="review-issue-cell" v-if="r.status==='review' && reviewIssueDetail(r)">
                 <span class="tg" :class="reviewIssueTone(r)">{{reviewIssueLabel(r)}}</span>
@@ -868,7 +868,8 @@
               <button class="btn bw bsm" v-if="can('knowledge:submit') && r.status==='draft'" @click="act(r,'submit-review')">提交发布审核</button>
               <button class="btn bs bsm" v-if="can('knowledge:approve') && r.status==='review'" @click="openReviewDesk(r)">快速审核</button>
               <button class="btn bd bsm" v-if="can('knowledge:approve') && r.status==='review'" @click="openReview(r)">完整审核</button>
-              <button class="btn bs bsm" v-if="can('knowledge:deprecate') && r.knowledge_origin!=='model_configuration' && r.status==='deprecated'" @click="act(r,'restore')">重新启用</button>
+              <button class="btn bd bsm" v-if="can('knowledge:merge') && canMergeKnowledge(r)" @click="openKnowledgeMerge(r)">整合</button>
+              <button class="btn bs bsm" v-if="can('knowledge:deprecate') && r.knowledge_origin!=='model_configuration' && r.status==='deprecated' && !isMergedKnowledge(r)" @click="act(r,'restore')">重新启用</button>
               <button class="btn br bsm" v-if="can('knowledge:deprecate') && r.knowledge_origin!=='model_configuration' && r.status!=='deprecated'" @click="act(r,'deprecate')">废弃</button>
             </td>
           </tr>
@@ -2357,6 +2358,45 @@
       <div class="dlg-f"><button class="btn bd" @click="dedupCompare.open=false">返回修改</button><button v-if="dedupCompare.feedbackEnabled && !dedupCompare.feedbackRecorded" class="btn bp" @click="confirmDedupDifferent" :disabled="dedupCompare.loading || dedupCompare.submitting">{{dedupCompare.submitting?'保存中...':'确认确实不同'}}</button><button v-else-if="dedupCompare.allowSubmit" class="btn bp" @click="confirmDedupSubmit" :disabled="dedupCompare.loading">内容确实不同，仍要送审</button></div>
     </div>
   </div>
+  <div class="mask" v-if="mergeDlg.open" @click.self="closeKnowledgeMerge">
+    <div class="dlg" style="width:min(1120px,96vw)">
+      <div class="dlg-h"><h3>整合知识点</h3><button class="dlg-x" @click="closeKnowledgeMerge">&times;</button></div>
+      <div class="dlg-b">
+        <div class="hint" v-if="mergeDlg.primary">主知识：<b>{{mergeDlg.primary.id}}</b> · {{mergeDlg.primary.title}}。整合后只保留一个主标题和一条推荐回复，被并入条目标题会转为副标题。</div>
+        <div style="display:grid;grid-template-columns:minmax(0,0.9fr) minmax(0,1.1fr);gap:16px;margin-top:12px">
+          <section style="border:1px solid #e5e6eb;border-radius:8px;padding:12px;min-width:0">
+            <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px"><b>同类知识</b><input class="fi" style="flex:1" v-model="mergeDlg.keyword" placeholder="搜索标题关键词" @keyup.enter="loadMergeCandidates"><button class="btn bd bsm" @click="loadMergeCandidates" :disabled="mergeDlg.loading">{{mergeDlg.loading?'加载中...':'搜索'}}</button></div>
+            <div class="hint" style="margin-bottom:8px">勾选要并入的条目；建议只选同一个知识点的不同问法。</div>
+            <div v-if="mergeDlg.loading" style="padding:24px 0;text-align:center;color:#86909c">正在加载同类知识...</div>
+            <div v-else-if="!mergeDlg.candidates.length" style="padding:24px 0;text-align:center;color:#86909c">暂无同类知识，可输入关键词搜索。</div>
+            <label v-for="c in mergeDlg.candidates" :key="c.id" style="display:flex;gap:8px;align-items:flex-start;padding:9px 0;border-top:1px solid #f2f3f5;cursor:pointer">
+              <input type="checkbox" :checked="!!mergeDlg.selected[c.id]" @change="toggleMergeCandidate(c.id)">
+              <span style="min-width:0"><b style="font-weight:500">{{c.title}}</b><small style="display:block;color:#86909c;margin-top:3px">{{c.id}} · {{sl(c.status)}} · {{c.similarity!=null ? ('相似度 '+formatSimilarity(c.similarity)) : c.match_type}}</small></span>
+            </label>
+          </section>
+          <section style="border:1px solid #e5e6eb;border-radius:8px;padding:12px;min-width:0">
+            <div v-if="!mergeDlg.preview" style="padding:32px 0;text-align:center;color:#86909c">勾选左侧同类知识后，点击“生成整合预览”。</div>
+            <template v-else>
+              <div class="fg"><label class="fl">知识点主标题</label><input class="fi" v-model="mergeDlg.preview.title"></div>
+              <div class="fg"><label class="fl">副标题（其他问法）</label>
+                <div v-for="(sub,i) in mergeDlg.preview.subtitles" :key="'merge-sub-'+i" style="display:flex;gap:6px;align-items:center;margin-bottom:5px"><input class="fi" v-model="mergeDlg.preview.subtitles[i]" style="flex:1" placeholder="输入副标题"><button class="blk-rm" @click="mergeDlg.preview.subtitles.splice(i,1)" style="margin-top:0">&times;</button></div>
+                <button class="btn bd bsm" @click="mergeDlg.preview.subtitles.push('')">+ 副标题</button>
+              </div>
+              <div class="fg"><label class="fl">推荐回复（只保留这一条）</label><textarea class="fi" rows="4" v-model="mergeDlg.preview.recommended_reply" placeholder="供答疑人员直接使用的唯一推荐回复"></textarea></div>
+              <div class="fg"><label class="fl">合并后正文预览</label><div class="review-content-preview" style="max-height:240px;overflow:auto;white-space:pre-wrap">{{contentPreview(mergeDlg.preview.content)}}</div></div>
+              <div class="hint">确认后，选中的知识会转入“已废弃”，主知识保留全部副标题、合并正文和唯一推荐回复。</div>
+            </template>
+          </section>
+        </div>
+        <div class="hint" style="color:#d25f00" v-if="mergeDlg.error">{{mergeDlg.error}}</div>
+      </div>
+      <div class="dlg-f">
+        <button class="btn bd" @click="closeKnowledgeMerge" :disabled="mergeDlg.saving">取消</button>
+        <button class="btn bp" @click="buildMergePreview" :disabled="mergeDlg.previewLoading || mergeDlg.saving || !selectedMergeIds().length">{{mergeDlg.previewLoading?'生成中...':'生成整合预览'}}</button>
+        <button class="btn bp" @click="applyKnowledgeMerge" :disabled="mergeDlg.saving || !mergeDlg.preview || !mergeDlg.preview.title">{{mergeDlg.saving?'整合中...':'确认整合'}}</button>
+      </div>
+    </div>
+  </div>
   <div class="mask" v-if="embedding.runnerAccess.open" role="dialog" aria-modal="true" aria-labelledby="embedding-runner-access-title">
     <div class="dlg embedding-access-dialog">
       <div class="dlg-h"><h3 id="embedding-runner-access-title">LoRA 任务接入信息</h3><button class="dlg-x" aria-label="关闭任务接入信息" @click="closeEmbeddingRunnerAccess(false)">&times;</button></div>
@@ -2809,6 +2849,7 @@ Vue.createApp({
       optErr: {applicableCategories:'', brands:'', models:''},
       fm: {title:'', subtitles:[], knowledgeOrigin:'', businessType:'', cat:'', by:'', scenes:[], relatedStandardItems:[], applicableCategories:[], brands:[], models:[], modelConfiguration:null, importReviewMetadata:{}, deduplicationMetadata:{}, blocks:[]},
       dedupCompare: {open:false, loading:false, quickReview:false, sourceKnowledgeId:'', allowSubmit:false, feedbackEnabled:false, feedbackRecorded:false, reason:'', submitting:false, match:{knowledge_id:'', title:'', similarity:0}, candidate:{title:'', knowledge_origin:'', business_type:'', category_id:'', content:{blocks:[]}}, target:{}},
+      mergeDlg: {open:false, primary:null, candidates:[], selected:{}, keyword:'', loading:false, preview:null, previewLoading:false, saving:false, error:''},
       full:{show:false, src:'', isVideo:false, error:false, zoom:1}
     }
   },
@@ -3141,6 +3182,129 @@ Vue.createApp({
       this.appliedKeyword = String(this.f.kw || '').trim();
       this.resetKnowledgePagination();
       this.load();
+    },
+    canMergeKnowledge: function(row) {
+      if (!row || row.knowledge_origin === 'model_configuration') return false;
+      return row.status === 'published' || row.status === 'review' || row.status === 'draft';
+    },
+    isMergedKnowledge: function(row) {
+      return !!(row && row.deduplication_metadata && row.deduplication_metadata.merge && row.deduplication_metadata.merge.merged_into);
+    },
+    openKnowledgeMerge: function(row) {
+      if (!row || !this.canMergeKnowledge(row)) return;
+      this.mergeDlg = {open:true, primary:row, candidates:[], selected:{}, keyword:'', loading:false, preview:null, previewLoading:false, saving:false, error:''};
+      this.loadMergeCandidates();
+    },
+    closeKnowledgeMerge: function() {
+      if (this.mergeDlg.saving) return;
+      this.mergeDlg.open = false;
+    },
+    loadMergeCandidates: function() {
+      var self = this;
+      if (!self.mergeDlg.primary) return;
+      self.mergeDlg.loading = true;
+      self.mergeDlg.error = '';
+      var keyword = String(self.mergeDlg.keyword || '').trim();
+      var url = API + '/knowledge/' + encodeURIComponent(self.mergeDlg.primary.id) + '/merge-candidates?limit=30';
+      if (keyword) url += '&keyword=' + encodeURIComponent(keyword);
+      fetch(url, {headers:self.authHeaders()})
+        .then(function(r) {
+          return r.json().then(function(data) {
+            if (!r.ok) throw new Error((data.detail && data.detail.message) || data.detail || '加载同类知识失败');
+            return data;
+          });
+        })
+        .then(function(data) {
+          self.mergeDlg.candidates = Array.isArray(data.items) ? data.items : [];
+          self.mergeDlg.selected = {};
+          self.mergeDlg.preview = null;
+        })
+        .catch(function(error) {
+          self.mergeDlg.candidates = [];
+          self.mergeDlg.error = error.message || String(error);
+        })
+        .finally(function() {
+          self.mergeDlg.loading = false;
+        });
+    },
+    toggleMergeCandidate: function(id) {
+      if (!id) return;
+      if (this.mergeDlg.selected[id]) {
+        delete this.mergeDlg.selected[id];
+      } else {
+        this.mergeDlg.selected[id] = true;
+      }
+      this.mergeDlg.preview = null;
+      this.mergeDlg.error = '';
+    },
+    selectedMergeIds: function() {
+      var selected = this.mergeDlg.selected || {};
+      return Object.keys(selected).filter(function(id) { return !!selected[id]; });
+    },
+    buildMergePreview: function() {
+      var self = this;
+      var ids = self.selectedMergeIds();
+      if (!ids.length || !self.mergeDlg.primary) return;
+      self.mergeDlg.previewLoading = true;
+      self.mergeDlg.error = '';
+      fetch(API + '/knowledge/' + encodeURIComponent(self.mergeDlg.primary.id) + '/merge-preview', {
+        method:'POST',
+        headers:self.authHeaders({'Content-Type':'application/json'}),
+        body:JSON.stringify({duplicate_ids:ids})
+      })
+        .then(function(r) {
+          return r.json().then(function(data) {
+            if (!r.ok) throw new Error((data.detail && data.detail.message) || data.detail || '生成整合预览失败');
+            return data;
+          });
+        })
+        .then(function(data) {
+          self.mergeDlg.preview = data;
+        })
+        .catch(function(error) {
+          self.mergeDlg.error = error.message || String(error);
+        })
+        .finally(function() {
+          self.mergeDlg.previewLoading = false;
+        });
+    },
+    applyKnowledgeMerge: function() {
+      var self = this;
+      var preview = self.mergeDlg.preview;
+      var ids = self.selectedMergeIds();
+      if (!preview || !ids.length || !self.mergeDlg.primary) return;
+      if (!confirm('确认整合为“' + preview.title + '”？被并入的知识会转为已废弃，只保留一个标题和一条推荐回复。')) return;
+      self.mergeDlg.saving = true;
+      self.mergeDlg.error = '';
+      fetch(API + '/knowledge/' + encodeURIComponent(self.mergeDlg.primary.id) + '/merge', {
+        method:'POST',
+        headers:self.authHeaders({'Content-Type':'application/json'}),
+        body:JSON.stringify({
+          duplicate_ids:ids,
+          title:preview.title,
+          subtitles:(preview.subtitles || []).filter(function(value) { return String(value || '').trim(); }),
+          recommended_reply:preview.recommended_reply
+        })
+      })
+        .then(function(r) {
+          return r.json().then(function(data) {
+            if (!r.ok) throw new Error((data.detail && data.detail.message) || data.detail || '整合知识点失败');
+            return data;
+          });
+        })
+        .then(function(data) {
+          self.mergeDlg.open = false;
+          self.mergeDlg.saving = false;
+          self.load();
+          self.loadStats();
+          alert('已整合为知识点“' + data.title + '”，其余条目已转废并保留追溯。');
+        })
+        .catch(function(error) {
+          self.mergeDlg.error = error.message || String(error);
+        })
+        .finally(function() {
+          self.mergeDlg.saving = false;
+        });
     },
     knowledgeTotalPages: function() {
       var total = Number(this.knowledgePagination.total) || 0;

@@ -58,6 +58,12 @@ from app.services.knowledge_dedup import (
     save_embedding,
     search_embeddings,
 )
+from app.services.knowledge_consolidation import (
+    build_plan,
+    find_merge_candidates,
+    suggest_title,
+    validate_merge_items,
+)
 from app.services.knowledge_excel import (
     DEPRECATED_SOURCE_STATUS,
     HEADER_ALIASES,
@@ -88,6 +94,9 @@ from app.schemas.knowledge import (
     KnowledgeImportType,
     KnowledgeOrigin,
     KnowledgeCreate, KnowledgeUpdate, KnowledgeResponse,
+    KnowledgeMergeCandidatesResponse,
+    KnowledgeMergePreview,
+    KnowledgeMergeRequest,
     ModelConfigurationUpdate,
     CandidateSubmit, DeduplicationFeedbackSubmit, FeedbackSubmit,
     ExcelImportRowResult, KnowledgeImportTaskListResponse,
@@ -1090,6 +1099,11 @@ def _pending_vector_metadata(
     requested_by: str | None = None,
     allow_duplicate_review: bool = False,
 ) -> dict:
+    previous_metadata = (
+        item.deduplication_metadata
+        if isinstance(getattr(item, "deduplication_metadata", None), dict)
+        else {}
+    )
     metadata = {
         "action": "pending",
         "vector_status": "queued",
@@ -1098,6 +1112,8 @@ def _pending_vector_metadata(
         "embedding_model": settings.EMBEDDING_MODEL,
         "matches": [],
     }
+    if isinstance(previous_metadata.get("merge"), dict):
+        metadata["merge"] = deepcopy(previous_metadata["merge"])
     if requested_by:
         metadata["review_confirmation_requested_by"] = requested_by
     if allow_duplicate_review:
@@ -1380,8 +1396,15 @@ def _vector_decision_metadata(
     decision: DedupDecision,
     *,
     task: KnowledgeVectorTask,
+    previous_metadata: dict | None = None,
 ) -> dict:
     metadata = _deduplication_metadata(decision)
+    # 知识点整合信息不属于查重结果，后台向量任务完成时不能覆盖掉，
+    # 否则主知识的 merged_from 追溯信息会丢失。
+    if isinstance(previous_metadata, dict):
+        for key in ("merge", "knowledge_point_title"):
+            if key in previous_metadata:
+                metadata[key] = deepcopy(previous_metadata[key])
     metadata["vector_status"] = "completed"
     metadata["vector_task_id"] = task.id
     metadata["vector_content_hash"] = task.content_hash
@@ -1485,15 +1508,26 @@ def process_knowledge_vector_task(
         # 已发布知识在重新计算查重后命中重复风险时，回到发布审核状态。
         # 这保持了原先同步编辑路径的门禁语义，避免后台异步处理完成后
         # 仍把存在重复风险的新内容继续当作已发布知识提供给检索。
+        previous_metadata = (
+            item.deduplication_metadata
+            if isinstance(getattr(item, "deduplication_metadata", None), dict)
+            else {}
+        )
+        is_consolidated = isinstance(
+            previous_metadata.get("merge"),
+            dict,
+        ) and bool(previous_metadata["merge"].get("merged_from"))
         if (
             item.status == KnowledgeStatus.PUBLISHED
             and decision.action in {"review_duplicate", "block_duplicate"}
+            and not is_consolidated
         ):
             item.status = KnowledgeStatus.REVIEW
 
         item.deduplication_metadata = _vector_decision_metadata(
             decision,
             task=task,
+            previous_metadata=item.deduplication_metadata,
         )
         task.status = "completed"
         task.error_message = ""
@@ -1842,6 +1876,201 @@ def _to_response(item: Knowledge) -> dict:
         "media": media_list,
         "model_configuration": _model_configuration_detail(item),
     }
+
+
+def _merge_rows(
+    db: Session,
+    primary_id: str,
+    duplicate_ids: list[str],
+    *,
+    lock: bool = False,
+) -> tuple[Knowledge, list[Knowledge]]:
+    """按前端选择顺序加载主知识和待并入知识。"""
+
+    normalized_ids: list[str] = []
+    for value in duplicate_ids:
+        item_id = str(value or "").strip()
+        if item_id and item_id not in normalized_ids:
+            normalized_ids.append(item_id)
+    query = db.query(Knowledge)
+    if lock:
+        query = query.with_for_update()
+    rows = query.filter(
+        Knowledge.id.in_([primary_id, *normalized_ids])
+    ).all()
+    by_id = {item.id: item for item in rows}
+    primary = by_id.get(primary_id)
+    if primary is None:
+        raise HTTPException(404, "知识条目不存在")
+    duplicates = [by_id[item_id] for item_id in normalized_ids if item_id in by_id]
+    missing = [
+        item_id for item_id in normalized_ids if item_id not in by_id
+    ]
+    if missing:
+        raise HTTPException(
+            404,
+            f"待并入知识不存在：{'、'.join(missing)}",
+        )
+    return primary, duplicates
+
+
+def _apply_consolidation_plan(
+    db: Session,
+    primary: Knowledge,
+    duplicates: list[Knowledge],
+    plan,
+    *,
+    actor: str,
+) -> None:
+    """把整合方案写入主知识，并把被并入条目转为废弃。"""
+
+    now = datetime.utcnow()
+    primary_before = _knowledge_snapshot(primary)
+    primary_before["deduplication_metadata"] = deepcopy(
+        primary.deduplication_metadata or {}
+    )
+    primary.title = plan.title
+    primary.subtitles = plan.subtitles
+    primary.content = plan.content
+    primary.applicable_scenes = plan.applicable_scenes
+    primary.applicable_categories = plan.applicable_categories
+    primary.applicable_brands = plan.applicable_brands
+    primary.applicable_models = plan.applicable_models
+    primary.related_standard_items = plan.related_standard_items
+    primary.updated_by = actor
+    primary.updated_at = now
+
+    next_sort_order = max(
+        [int(media.sort_order or 0) for media in (primary.media or [])]
+        or [0]
+    )
+    merged_from = []
+    existing_tag_ids = {
+        tag.tag_value_id for tag in (primary.tags or [])
+    }
+    primary_usage = getattr(primary, "usage_stats", None)
+    for duplicate in duplicates:
+        merged_from.append(
+            {
+                "knowledge_id": duplicate.id,
+                "title": duplicate.title,
+                "status": duplicate.status.value,
+            }
+        )
+        for media in list(duplicate.media or []):
+            next_sort_order += 1
+            media.knowledge_id = primary.id
+            media.sort_order = next_sort_order
+
+        for tag in list(duplicate.tags or []):
+            if tag.tag_value_id in existing_tag_ids:
+                db.delete(tag)
+                continue
+            tag.knowledge_id = primary.id
+            existing_tag_ids.add(tag.tag_value_id)
+
+        duplicate_usage = getattr(duplicate, "usage_stats", None)
+        if duplicate_usage is not None:
+            if primary_usage is None:
+                duplicate_usage.knowledge_id = primary.id
+                primary_usage = duplicate_usage
+            else:
+                primary_usage.recommend_count = (
+                    int(primary_usage.recommend_count or 0)
+                    + int(duplicate_usage.recommend_count or 0)
+                )
+                primary_usage.click_count = (
+                    int(primary_usage.click_count or 0)
+                    + int(duplicate_usage.click_count or 0)
+                )
+                primary_usage.feedback_score = max(
+                    float(primary_usage.feedback_score or 0),
+                    float(duplicate_usage.feedback_score or 0),
+                )
+                if (
+                    duplicate_usage.last_used_at
+                    and (
+                        primary_usage.last_used_at is None
+                        or duplicate_usage.last_used_at
+                        > primary_usage.last_used_at
+                    )
+                ):
+                    primary_usage.last_used_at = duplicate_usage.last_used_at
+                db.delete(duplicate_usage)
+
+        duplicate_before = _knowledge_snapshot(duplicate)
+        duplicate_before["deduplication_metadata"] = deepcopy(
+            duplicate.deduplication_metadata or {}
+        )
+        duplicate.status = KnowledgeStatus.DEPRECATED
+        duplicate.updated_by = actor
+        duplicate.updated_at = now
+        duplicate_metadata = deepcopy(
+            duplicate.deduplication_metadata or {}
+        )
+        duplicate_metadata["merge"] = {
+            "merged_into": primary.id,
+            "merged_from_title": duplicate.title,
+            "knowledge_point_title": plan.title,
+            "merged_by": actor,
+            "merged_at": now.isoformat(),
+        }
+        duplicate.deduplication_metadata = duplicate_metadata
+        duplicate_after = _knowledge_snapshot(duplicate)
+        duplicate_after["deduplication_metadata"] = deepcopy(
+            duplicate_metadata
+        )
+        change_log = _change_log_from_snapshots(
+            duplicate,
+            changed_by=actor,
+            before_data=duplicate_before,
+            after_data=duplicate_after,
+            created_at=now,
+        )
+        if change_log is not None:
+            db.add(change_log)
+        _invalidate_knowledge_vectors(db, duplicate.id)
+
+    merge_metadata = {
+        "merged_from": merged_from,
+        "knowledge_point_title": plan.title,
+        "merged_by": actor,
+        "merged_at": now.isoformat(),
+    }
+    metadata = deepcopy(primary.deduplication_metadata or {})
+    metadata["merge"] = merge_metadata
+    primary.deduplication_metadata = metadata
+    flag_modified(primary, "deduplication_metadata")
+    if _vector_task_table_available(db):
+        _invalidate_knowledge_vectors(db, primary.id)
+        _enqueue_manual_vectorization(
+            db,
+            primary,
+            requested_by=actor,
+        )
+        # _pending_vector_metadata 会保留 merge 信息；这里再确认一次，
+        # 保证后台任务完成前前端也能看到 merged_from 追溯。
+        metadata = deepcopy(primary.deduplication_metadata or {})
+        metadata["merge"] = merge_metadata
+        primary.deduplication_metadata = metadata
+        flag_modified(primary, "deduplication_metadata")
+    else:
+        ensure_embedding(db, primary)
+        ensure_search_embeddings(db, primary)
+    primary_after = _knowledge_snapshot(primary)
+    primary_after["deduplication_metadata"] = deepcopy(
+        primary.deduplication_metadata or {}
+    )
+    primary_change_log = _change_log_from_snapshots(
+        primary,
+        changed_by=actor,
+        before_data=primary_before,
+        after_data=primary_after,
+        created_at=now,
+    )
+    if primary_change_log is not None:
+        db.add(primary_change_log)
+    db.flush()
 
 
 # ---- CRUD ----
@@ -4053,6 +4282,16 @@ def _filtered_knowledge_query(
         q = q.filter(Knowledge.status == KnowledgeStatus.PUBLISHED)
     if status:
         q = q.filter(Knowledge.status == KnowledgeStatus(status))
+    else:
+        # “全部状态”默认隐藏已并入其他知识点的历史条目，避免同一个知识点
+        # 在列表里仍以多个标题出现；切到“已废弃”仍可查看和追溯。
+        merged_into = (
+            Knowledge.deduplication_metadata["merge"]["merged_into"]
+            .as_string()
+        )
+        q = q.filter(
+            or_(merged_into.is_(None), merged_into == "")
+        )
     if knowledge_origin:
         q = q.filter(Knowledge.knowledge_origin == knowledge_origin)
     if business_type:
@@ -4442,6 +4681,132 @@ def get_knowledge(knowledge_id: str, db: Session = Depends(get_db), _=Depends(re
     if current_user.role == "visitor" and item.status != KnowledgeStatus.PUBLISHED:
         raise HTTPException(403, "Permission denied.")
     return _to_response(item)
+
+
+@router.get(
+    "/{knowledge_id}/merge-candidates",
+    response_model=KnowledgeMergeCandidatesResponse,
+    summary="查找可并入当前知识点的同类知识",
+)
+def list_merge_candidates(
+    knowledge_id: str,
+    keyword: str | None = Query(None, description="按标题关键词筛选"),
+    limit: int = Query(30, ge=1, le=100),
+    db: Session = Depends(get_db),
+    _=Depends(require_permission("knowledge:merge")),
+):
+    primary = (
+        db.query(Knowledge)
+        .filter(Knowledge.id == knowledge_id)
+        .first()
+    )
+    if not primary:
+        raise HTTPException(404, "知识条目不存在")
+    if getattr(primary, "knowledge_origin", "") == "model_configuration":
+        raise HTTPException(422, "机型配置信息不能参与知识点整合。")
+    candidates = find_merge_candidates(
+        db,
+        primary,
+        keyword=keyword,
+        limit=limit,
+    )
+    return {
+        "primary_id": primary.id,
+        "suggested_title": suggest_title([primary]),
+        "items": candidates,
+    }
+
+
+@router.post(
+    "/{knowledge_id}/merge-preview",
+    response_model=KnowledgeMergePreview,
+    summary="预览知识点整合结果",
+)
+def preview_knowledge_merge(
+    knowledge_id: str,
+    body: KnowledgeMergeRequest,
+    db: Session = Depends(get_db),
+    _=Depends(require_permission("knowledge:merge")),
+):
+    primary, duplicates = _merge_rows(
+        db,
+        knowledge_id,
+        body.duplicate_ids,
+    )
+    try:
+        validate_merge_items(primary, duplicates)
+        plan = build_plan(
+            primary,
+            duplicates,
+            title=body.title,
+            subtitles=body.subtitles,
+            content=body.content,
+            recommended_reply=body.recommended_reply,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "KNOWLEDGE_MERGE_INVALID",
+                "message": str(exc),
+            },
+        ) from exc
+    return plan.as_dict()
+
+
+@router.post(
+    "/{knowledge_id}/merge",
+    response_model=KnowledgeResponse,
+    summary="把同类知识整合为一个知识点",
+    description=(
+        "主知识保留一个标题和一条推荐回复；被并入条目的标题转为副标题，"
+        "正文、媒体和适用范围合并后，被并入条目废弃以便追溯。"
+    ),
+)
+def merge_knowledge(
+    knowledge_id: str,
+    body: KnowledgeMergeRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("knowledge:merge")),
+):
+    primary, duplicates = _merge_rows(
+        db,
+        knowledge_id,
+        body.duplicate_ids,
+        lock=True,
+    )
+    try:
+        validate_merge_items(primary, duplicates)
+        plan = build_plan(
+            primary,
+            duplicates,
+            title=body.title,
+            subtitles=body.subtitles,
+            content=body.content,
+            recommended_reply=body.recommended_reply,
+        )
+        _apply_consolidation_plan(
+            db,
+            primary,
+            duplicates,
+            plan,
+            actor=current_user.username,
+        )
+        db.commit()
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "KNOWLEDGE_MERGE_INVALID",
+                "message": str(exc),
+            },
+        ) from exc
+    except Exception:
+        db.rollback()
+        raise
+    db.refresh(primary)
+    return _to_response(primary)
 
 
 @router.get("/{knowledge_id}/change-logs", summary="获取已发布知识的变更日志")
@@ -5269,6 +5634,22 @@ def restore_knowledge(
         )
     if item.status != KnowledgeStatus.DEPRECATED:
         raise HTTPException(400, "Only deprecated knowledge items can be restored.")
+    merge_metadata = (
+        (item.deduplication_metadata or {}).get("merge")
+        if isinstance(item.deduplication_metadata, dict)
+        else None
+    )
+    if isinstance(merge_metadata, dict) and merge_metadata.get("merged_into"):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "KNOWLEDGE_ALREADY_MERGED",
+                "message": (
+                    f"该知识已并入知识点 {merge_metadata['merged_into']}，"
+                    "不能直接重新启用；请先在主知识中移除对应副标题和内容后再恢复。"
+                ),
+            },
+        )
     before_data = _knowledge_snapshot(item)
     item.status = KnowledgeStatus.PUBLISHED
     item.updated_by = current_user.username

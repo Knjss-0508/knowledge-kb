@@ -20,7 +20,7 @@ ROLES = {
     "visitor": {"label": "游客用户", "permissions": {"knowledge:view"}},
     "junior_support": {"label": "小小答疑", "permissions": {"knowledge:view", "knowledge:create", "knowledge:submit", "knowledge:edit_own_review", "password:reset_self", "retrieval:blind_label"}},
     "senior_support": {"label": "大大答疑", "permissions": {"knowledge:view", "knowledge:create", "knowledge:submit", "knowledge:edit_review_all", "knowledge:approve", "password:reset_self", "retrieval:blind_label"}},
-    "super_support": {"label": "超级答疑", "permissions": {"knowledge:view", "knowledge:create", "knowledge:submit", "knowledge:edit_review_all", "knowledge:edit_published", "knowledge:approve", "password:reset_self", "retrieval:blind_label", "automation:resume_schedule"}},
+    "super_support": {"label": "超级答疑", "permissions": {"knowledge:view", "knowledge:create", "knowledge:submit", "knowledge:edit_review_all", "knowledge:edit_published", "knowledge:approve", "knowledge:merge", "password:reset_self", "retrieval:blind_label", "automation:resume_schedule"}},
     "super_admin": {"label": "超级管理员", "permissions": {"*", "account:manage"}},
 }
 
@@ -32,6 +32,7 @@ PERMISSION_LABELS = {
     "knowledge:edit_review_all": "编辑全部待审核知识",
     "knowledge:edit_published": "编辑已发布知识",
     "knowledge:approve": "审核发布",
+    "knowledge:merge": "整合知识点",
     "knowledge:publish": "发布知识",
     "knowledge:deprecate": "废弃知识",
     "password:reset_self": "修改本人密码",
