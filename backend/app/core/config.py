@@ -1,7 +1,14 @@
+from pathlib import Path
 from urllib.parse import quote
 
 from pydantic import Field
 from pydantic_settings import BaseSettings
+
+
+# 本地开发时两种启动方式都能读同一份配置：
+# - 从仓库根目录启动：读取 <repo>/.env
+# - 从 backend/ 启动：优先读取 backend/.env，其次回退 <repo>/.env
+_ROOT_ENV = Path(__file__).resolve().parents[3] / ".env"
 
 
 class Settings(BaseSettings):
@@ -55,6 +62,27 @@ class Settings(BaseSettings):
     # Fetch models concurrently to finish before the short-lived login expires.
     # The route clamps this value to 1-10 to avoid overloading Manhattan.
     NMHT_MODEL_FETCH_CONCURRENCY: int = 5
+
+    # Feishu unified knowledge base (per-category draft/formal spreadsheets).
+    # The app is added as a wiki space member; the backend uses a tenant token.
+    FEISHU_SYNC_ENABLED: bool = False
+    FEISHU_APP_ID: str = ""
+    FEISHU_APP_SECRET: str = ""
+    FEISHU_API_BASE_URL: str = "https://open.feishu.cn"
+    FEISHU_TIMEOUT_SECONDS: float = 30.0
+    FEISHU_SYNC_POLL_SECONDS: float = 60.0
+    FEISHU_SYNC_MAX_ROWS: int = 5000
+    FEISHU_SYNC_MAX_ATTEMPTS: int = 5
+    FEISHU_SYNC_RETRY_BASE_SECONDS: float = 5.0
+    FEISHU_SYNC_RETRY_MAX_SECONDS: float = 300.0
+    # Technical columns written by the system; never maintained by operators.
+    FEISHU_CORRELATION_KEY_COLUMN: str = "知识关联键"
+    FEISHU_BASE_VERSION_COLUMN: str = "基准版本"
+    # Local-only mock backend for UI/flow rehearsal; never enable in production.
+    FEISHU_MOCK_ENABLED: bool = False
+    FEISHU_MOCK_DIR: str = "backend/data/feishu_mock"
+    # 飞书正文中保留历史媒体链接；使用中台既有 /uploads 路由，无需复制或删除原文件。
+    FEISHU_MEDIA_BASE_URL: str = ""
 
     # Service-to-service authentication for automation ingestion endpoints.
     INTEGRATION_API_KEY: str = ""
@@ -225,7 +253,7 @@ class Settings(BaseSettings):
     # Bound cross-row embedding preparation; text/character limits are still
     # enforced by EMBEDDING_MAX_BATCH_TEXTS and EMBEDDING_MAX_BATCH_CHARS.
     KNOWLEDGE_IMPORT_EMBEDDING_BATCH_ROWS: int = 4
-    # CPU embedding can take much longer for large Excel rows. Keep this
+    # CPU embedding can take much longer for imports and background indexing. Keep this
     # separate from the short timeout used by interactive retrieval.
     KNOWLEDGE_IMPORT_EMBEDDING_TIMEOUT_SECONDS: float = 180.0
     # Manual knowledge writes are persisted first; a separate worker performs
@@ -238,7 +266,10 @@ class Settings(BaseSettings):
     SESSION_TTL_HOURS: int = 24
 
     class Config:
-        env_file = ".env"
+        env_file = (str(_ROOT_ENV), ".env")
+        # .env 同时被 docker-compose / 部署脚本复用，包含 DEPLOY_*、TEI_*、
+        # EMBEDDING_TUNNEL_* 等后端进程不消费的键；不能让它们导致启动失败。
+        extra = "ignore"
 
 
 settings = Settings()

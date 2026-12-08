@@ -11,6 +11,29 @@ from app.services import high_frequency_classifier as classifier
 
 
 class HighFrequencyClassifierTests(unittest.TestCase):
+    def test_deterministic_rules_work_without_model_configuration(self):
+        items = [
+            {"category": "笔记本", "issue": "硬盘是否为品牌件"},
+            {"category": "手机", "issue": "尚未归类的新问题"},
+        ]
+        with patch.object(classifier, "_model_connection_config", return_value={}), patch.object(
+            classifier, "_read_cache", return_value={},
+        ), patch.object(classifier, "_write_cache") as write_cache, patch(
+            "app.services.model_annotation._call_deepseek_flash",
+        ) as model:
+            result, error = classifier.classify_questions(items)
+            self.assertIn("未配置", error)
+            self.assertEqual(len(result), 1)
+            self.assertEqual(
+                result[classifier._cache_key("笔记本", "硬盘是否为品牌件")]["standard_question"],
+                "硬盘是否品牌、原装或第三方",
+            )
+            result, error = classifier.classify_questions(items[:1])
+            self.assertIsNone(error)
+            self.assertEqual(len(result), 1)
+            write_cache.assert_not_called()
+            model.assert_not_called()
+
     def _model_module(self, response, calls):
         module = types.ModuleType("app.services.model_annotation")
         module.ModelAnnotationError = classifier.ModelAnnotationError

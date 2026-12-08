@@ -349,9 +349,12 @@ def _invalidate_pending_model_revision(
 
 def _candidate_is_locked(item: IntegrationIngestion) -> bool:
     return bool(
-        item.knowledge_id
+        ((getattr(item, "review_metadata", None) or {}).get("feishu") or {}).get("draft_ids")
+        or ((getattr(item, "review_metadata", None) or {}).get("feishu") or {}).get("status") == "covered"
+        or
+        getattr(item, "knowledge_id", None)
         or getattr(item, "submitted_at", None)
-        or item.review_status == "submitted"
+        or getattr(item, "review_status", None) == "submitted"
         or getattr(item, "status", None) in {"review_submitted", "review_duplicate"}
     )
 
@@ -410,7 +413,7 @@ def _persist_candidate_state(
     payload: dict[str, Any],
     review_metadata: dict[str, Any],
 ) -> dict[str, Any]:
-    selection = dict(payload.get("selection") or item.selection_metadata or {})
+    selection = dict(payload.get("selection") or getattr(item, "selection_metadata", None) or {})
     # Keep upstream admission separate from the eligibility derived below.
     selection.setdefault("upstream_eligible", upstream_candidate_eligible(selection))
     payload["selection"] = selection
@@ -443,6 +446,8 @@ def _persist_candidate_state(
     if not _candidate_is_locked(item) and state["review_status"] != "failed":
         item.review_status = state["review_status"]
         item.status = f"candidate_{state['review_status']}"
+    from app.services.feishu_matching import queue_attached_ingestion
+    queue_attached_ingestion(item)
     return state
 
 
@@ -829,6 +834,8 @@ def _refresh_unreviewed_candidate(
     review_status: str,
 ) -> None:
     if _candidate_is_locked(existing):
+        if (existing.review_metadata or {}).get("feishu"):
+            return
         existing.review_status = "submitted"
         existing.submitted_at = existing.submitted_at or existing.created_at
         if existing.status not in {"review_submitted", "review_duplicate"}:
@@ -848,6 +855,8 @@ def _refresh_unreviewed_candidate(
         existing.status = f"candidate_{review_status}"
         existing.error_code = None
         existing.error_message = None
+    from app.services.feishu_matching import queue_attached_ingestion
+    queue_attached_ingestion(existing)
 
 
 def _deduplication_match_keys(matches) -> list[str]:
@@ -3174,6 +3183,18 @@ def submit_knowledge_candidates(
     accepted = review_required = rejected = reused = 0
 
     for candidate in body.items:
+        from app.services.feishu_matching import sources_for_knowledge
+        if sources_for_knowledge(db, candidate.knowledge.model_dump(mode="json")):
+            queued_result = queue_knowledge_review_candidates(
+                IntegrationCandidateBatch(items=[candidate]), db=db, _=None,
+            ).results[0]
+            review_required += 1
+            results.append(IntegrationCandidateResult(
+                event_id=candidate.event_id, idempotency_key=candidate.idempotency_key,
+                status="review_required", ingestion_id=queued_result.ingestion_id,
+                error_code="FEISHU_ROUTED", error_message="已转统一匹配与飞书草稿路径；无需中台人工审核。",
+            ))
+            continue
         existing = (
             db.query(IntegrationIngestion)
             .filter(IntegrationIngestion.idempotency_key == candidate.idempotency_key)
@@ -3488,6 +3509,8 @@ def queue_knowledge_review_candidates(
             )
             continue
         seen_ingestions[candidate.idempotency_key] = ingestion
+        from app.services.feishu_matching import queue_ingestion
+        queue_ingestion(db, ingestion)
         if review_status == "ready":
             ready += 1
             result_status = "ready"
@@ -3531,6 +3554,7 @@ _CANDIDATE_REVIEW_SKIPPED_COLUMNS = frozenset(
 _CANDIDATE_REVIEW_BASE_FILTERS = (
     IntegrationIngestion.review_status.isnot(None),
     IntegrationIngestion.source_system != "excel",
+    ~IntegrationIngestion.status.like("feishu_%"),
 )
 
 # 这些状态直接对应 review_status 列，可以在 SQL 侧一次算出计数，
@@ -3910,6 +3934,16 @@ def annotate_candidate_reviews(
                     error_message="候选复核记录不存在。",
                 )
             )
+            continue
+        from app.services.knowledge_governance import require_local_candidate
+        try:
+            require_local_candidate(db, item)
+        except HTTPException as exc:
+            failed += 1
+            results.append(CandidateReviewAnnotateResult(
+                ingestion_id=ingestion_id, status="failed", error_code="FEISHU_CANDIDATE_MANAGED",
+                error_message=exc.detail["message"],
+            ))
             continue
         if _candidate_is_locked(item):
             failed += 1
@@ -4445,6 +4479,17 @@ def update_candidate_review(
     )
     if not item:
         raise HTTPException(status_code=404, detail="Candidate review item not found.")
+    from app.services.knowledge_governance import require_local_candidate
+    require_local_candidate(db, item)
+    # 受管来源先拒绝，避免在历史候选中继续触碰审核状态/草稿字段。
+    raw_knowledge = (item.candidate_payload or {}).get("knowledge") or {}
+    try:
+        _ensure_candidate_origin_is_writable(raw_knowledge)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="机型配置信息由飞书专用同步维护，历史候选不能人工修改。",
+        ) from exc
     if _candidate_is_locked(item):
         raise HTTPException(status_code=409, detail="Submitted candidate cannot be edited.")
 
@@ -4728,6 +4773,8 @@ def revise_candidate_review_draft(
     )
     if not item:
         raise HTTPException(status_code=404, detail="候选复核记录不存在。")
+    from app.services.knowledge_governance import require_local_candidate
+    require_local_candidate(db, item)
     if _candidate_is_locked(item):
         raise HTTPException(status_code=409, detail="已送审候选不能生成模型修订稿。")
     payload, knowledge = _candidate_payload_with_taxonomy_defaults(item.candidate_payload)
@@ -4793,6 +4840,8 @@ def apply_candidate_review_model_revision(
     )
     if not item:
         raise HTTPException(status_code=404, detail="候选复核记录不存在。")
+    from app.services.knowledge_governance import require_local_candidate
+    require_local_candidate(db, item)
     if _candidate_is_locked(item):
         raise HTTPException(status_code=409, detail="已送审候选不能采用模型修订稿。")
     payload, knowledge = _candidate_payload_with_taxonomy_defaults(item.candidate_payload)
@@ -4903,7 +4952,36 @@ def submit_candidate_reviews(
         payload, _ = _candidate_payload_with_taxonomy_defaults(
             item.candidate_payload
         )
+        from app.services.feishu_matching import queue_ingestion
+        if queue_ingestion(db, item):
+            db.commit()
+            failed += 1
+            results.append(CandidateReviewSubmitResult(
+                ingestion_id=item.id, status="failed", error_code="FEISHU_ROUTED",
+                error_message="该品类已走统一匹配与飞书草稿流程，请在草稿跟踪查看；无需中台提交审核。",
+            ))
+            continue
         review_metadata = dict(item.review_metadata or {})
+        try:
+            _ensure_candidate_origin_is_writable(payload["knowledge"])
+        except ValueError:
+            item.review_status = "failed"
+            item.status = "candidate_failed"
+            item.error_code = "KNOWLEDGE_ORIGIN_MANAGED"
+            item.error_message = (
+                "机型配置信息由飞书专用同步维护，历史候选不能提交入库。"
+            )
+            db.commit()
+            failed += 1
+            results.append(
+                CandidateReviewSubmitResult(
+                    ingestion_id=item.id,
+                    status="failed",
+                    error_code="KNOWLEDGE_ORIGIN_MANAGED",
+                    error_message=item.error_message,
+                )
+            )
+            continue
         state = _persist_candidate_state(item, payload, review_metadata)
         if not state["eligible"]:
             db.commit()

@@ -260,11 +260,11 @@ def test_candidate_review_list_reload_is_awaitable_for_save_and_next() -> None:
           function(match) {{ return match[1]; }}
         );
         const appSource = scripts.find(function(source) {{
-          return source.indexOf('Vue.createApp({{') !== -1;
+          return source.indexOf('Vue.createApp(') !== -1;
         }});
         let appOptions = null;
         const sandbox = {{
-          window: {{KB_RUNTIME: {{apiBase: '', baseUrl: ''}}}},
+          window: {{KB_RUNTIME: {{apiBase: '', baseUrl: ''}}, KBUnifiedKnowledge: {{configure: function(o) {{ return o; }}}}}},
           localStorage: {{getItem: function() {{ return ''; }}}},
           Vue: {{createApp: function(options) {{
             appOptions = options;

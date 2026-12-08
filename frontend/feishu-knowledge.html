@@ -1,0 +1,514 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>飞书统一知识库</title>
+  <style>
+    :root {
+      --primary: #1677ff; --primary-hover: #0958d9; --success: #389e0d;
+      --danger: #cf1322; --warning: #d46b08; --text: #172033;
+      --muted: #667085; --border: #dce3ee; --surface: #fff; --bg: #f4f7fb;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text);
+      font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif; font-size: 14px; }
+    a { color: var(--primary); }
+    .top { background: #0f172a; color: #fff; padding: 14px 24px; display: flex;
+      align-items: center; justify-content: space-between; position: sticky; top: 0; z-index: 5; }
+    .top h1 { font-size: 18px; margin: 0; font-weight: 600; }
+    .top .right { display: flex; align-items: center; gap: 16px; font-size: 13px; }
+    .top .right a { color: #cbd5e1; text-decoration: none; }
+    .page { max-width: 1500px; margin: 0 auto; padding: 18px; }
+    .banner { border-radius: 10px; padding: 10px 14px; margin-bottom: 14px; font-size: 13px;
+      border: 1px solid #ffe0b2; background: #fff7e6; color: #8a4b00; }
+    .banner.mock { border-color: #b7eb8f; background: #f6ffed; color: #237804; }
+    .banner.error { border-color: #ffccc7; background: #fff2f0; color: #a8071a; }
+    .grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 14px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+      padding: 16px; box-shadow: 0 1px 2px rgba(15,23,42,.04); }
+    .card h2 { font-size: 15px; margin: 0 0 12px; display: flex; align-items: center; gap: 8px; }
+    .span-4 { grid-column: span 4; } .span-6 { grid-column: span 6; }
+    .span-8 { grid-column: span 8; } .span-12 { grid-column: span 12; }
+    @media (max-width: 1200px) { .span-4,.span-6,.span-8 { grid-column: span 12; } }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+    .field { display: flex; flex-direction: column; gap: 4px; min-width: 150px; flex: 1 1 180px; }
+    .field label { font-size: 12px; color: var(--muted); }
+    input, select, textarea { border: 1px solid var(--border); border-radius: 8px;
+      padding: 8px 10px; font: inherit; background: #fff; color: var(--text); }
+    textarea { min-height: 74px; resize: vertical; }
+    button { border: 0; border-radius: 8px; padding: 8px 14px; font: inherit; cursor: pointer; }
+    button.primary { background: var(--primary); color: #fff; }
+    button.primary:hover { background: var(--primary-hover); }
+    button.ghost { background: #eef2f7; color: #334155; }
+    button.danger { background: #fff1f0; color: var(--danger); }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    .btn-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 7px 6px; border-bottom: 1px solid #eef2f7; vertical-align: top; }
+    th { color: var(--muted); font-weight: 500; white-space: nowrap; }
+    td.wrap { word-break: break-all; }
+    .scroll { max-height: 330px; overflow: auto; }
+    .tag { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px;
+      background: #eef2f7; color: #344054; }
+    .tag.ok { background: #f6ffed; color: #237804; }
+    .tag.warn { background: #fff7e6; color: #ad4e00; }
+    .tag.bad { background: #fff1f0; color: #a8071a; }
+    .muted { color: var(--muted); font-size: 12px; }
+    pre.result { margin: 10px 0 0; background: #0f172a; color: #e2e8f0; border-radius: 10px;
+      padding: 12px; max-height: 280px; overflow: auto; font-size: 12px; white-space: pre-wrap; }
+    .empty { color: var(--muted); padding: 14px 4px; font-size: 13px; }
+    .toast { position: fixed; right: 18px; bottom: 18px; background: #0f172a; color: #fff;
+      padding: 10px 14px; border-radius: 10px; font-size: 13px; opacity: 0; transition: opacity .2s;
+      pointer-events: none; z-index: 20; max-width: 420px; }
+    .toast.show { opacity: 1; }
+    .toast.err { background: #a8071a; }
+    .tabs { display: flex; gap: 6px; margin-bottom: 10px; }
+    .tabs button { background: #eef2f7; color: #334155; }
+    .tabs button.on { background: var(--primary); color: #fff; }
+    .form-grid { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 10px; }
+    .form-grid .wide { grid-column: span 3; }
+    @media (max-width: 900px) { .form-grid { grid-template-columns: 1fr; } .form-grid .wide { grid-column: span 1; } }
+  </style>
+</head>
+<body>
+  <div class="top">
+    <h1>飞书统一知识库（本地联调）</h1>
+    <div class="right">
+      <span id="user-label" class="muted"></span>
+      <a href="/app">返回知识工作台</a>
+      <a href="#" id="logout">退出</a>
+    </div>
+  </div>
+  <div class="page">
+    <div id="banner" class="banner">加载中…</div>
+
+    <div class="grid">
+      <!-- 来源配置 -->
+      <section class="card span-4">
+        <h2>1. 来源配置</h2>
+        <div class="row" style="margin-bottom:10px">
+          <div class="field" style="flex:1 1 100%">
+            <label>选择来源</label>
+            <select id="source-select"><option value="new">＋ 新建来源</option></select>
+          </div>
+        </div>
+        <div class="form-grid">
+          <div class="field"><label>名称</label><input id="f-name" value="手机知识库"></div>
+          <div class="field"><label>业务类型</label>
+            <select id="f-business"><option value="self_operated">自营回收</option><option value="aggregated">聚合回收</option></select>
+          </div>
+          <div class="field"><label>品类</label><input id="f-product" value="手机"></div>
+          <div class="field wide"><label>草稿箱链接 / 子表名</label>
+            <div class="row"><input id="f-draft-url" style="flex:2" placeholder="https://….feishu.cn/wiki/… 或 /sheets/…"><input id="f-draft-sheet" style="flex:1" value="Sheet1"></div>
+          </div>
+          <div class="field wide"><label>正式知识库链接 / 子表名</label>
+            <div class="row"><input id="f-formal-url" style="flex:2" placeholder="https://….feishu.cn/wiki/… 或 /sheets/…"><input id="f-formal-sheet" style="flex:1" value="标准内容"></div>
+          </div>
+          <div class="field"><label>生效状态</label><input id="f-active" value="生效中"></div>
+          <div class="field"><label>失效状态</label><input id="f-inactive" value="已停用"></div>
+          <div class="field"><label>待审核状态</label><input id="f-pending" value="待审核"></div>
+          <div class="field"><label>已审核状态</label><input id="f-approval" value="已审核"></div>
+        </div>
+        <div class="btn-row">
+          <button class="primary" id="btn-save-source">保存来源</button>
+          <button class="ghost" id="btn-reload">刷新</button>
+        </div>
+      </section>
+
+      <!-- 操作 -->
+      <section class="card span-4">
+        <h2>2. 同步 / 审核操作</h2>
+        <div class="btn-row">
+          <button class="ghost" id="btn-sync-dry">同步正式库（dry-run）</button>
+          <button class="primary" id="btn-sync">同步正式库（真实）</button>
+          <button class="primary" id="btn-poll">轮询草稿审核并发布</button>
+        </div>
+        <div class="btn-row" id="mock-actions" style="display:none">
+          <button class="ghost" id="btn-mock-seed">Mock：插入示例正式行</button>
+          <button class="danger" id="btn-mock-reset">Mock：清空假表</button>
+        </div>
+        <div class="muted" style="margin-top:10px">
+          流程：正式库同步 → 中台生成知识并回填 ID；草稿投递 → 人工在飞书改“已审核” → 轮询后自动发布到正式库并回流。
+        </div>
+        <pre class="result" id="result">等待操作…</pre>
+      </section>
+
+      <!-- 创建草稿 -->
+      <section class="card span-4">
+        <h2>3. 新建知识草稿</h2>
+        <div class="form-grid">
+          <div class="field wide"><label>主标题 *</label><input id="d-title" placeholder="本次拟发布的知识标题"></div>
+          <div class="field wide"><label>副标题（换行分隔）</label><textarea id="d-subtitles" placeholder="问法1&#10;问法2"></textarea></div>
+          <div class="field wide"><label>知识内容 *</label><textarea id="d-content" placeholder="正文（本阶段原样透传，不做清洗）"></textarea></div>
+          <div class="field"><label>知识分类</label><input id="d-category" value="质检标准"></div>
+          <div class="field"><label>知识来源</label>
+            <select id="d-origin"><option value="业务沉淀">业务沉淀</option><option value="总部标准">总部标准</option></select>
+          </div>
+          <div class="field"><label>适用范围</label><input id="d-scope" value="通用"></div>
+          <div class="field"><label>适用类目</label><input id="d-product" value="手机"></div>
+          <div class="field"><label>变更类型</label>
+            <select id="d-change"><option>新增</option><option>修改</option><option>融合</option><option>停用</option><option>恢复</option></select>
+          </div>
+          <div class="field"><label>目标中台知识ID（修订类）</label><input id="d-target" placeholder="A-xxxxx"></div>
+          <div class="field"><label>基准版本（修订类）</label><input id="d-base" placeholder="目标知识当前版本/哈希"></div>
+          <div class="field wide"><label>差异及处理说明</label><input id="d-diff" placeholder="新增/修改了什么、依据是什么"></div>
+        </div>
+        <div class="btn-row">
+          <button class="ghost" id="btn-save-draft">保存草稿</button>
+          <button class="primary" id="btn-save-deliver">保存并投递到草稿箱</button>
+        </div>
+      </section>
+
+      <!-- 草稿列表 -->
+      <section class="card span-12">
+        <h2>4. 草稿跟踪（中台镜像）</h2>
+        <div class="scroll">
+          <table>
+            <thead><tr><th>草稿ID</th><th>标题</th><th>变更类型</th><th>状态</th><th>知识关联键</th><th>目标知识</th><th>操作</th></tr></thead>
+            <tbody id="drafts-body"><tr><td colspan="7" class="empty">暂无草稿</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 正式知识 -->
+      <section class="card span-6">
+        <h2>5. 正式知识（中台视角）</h2>
+        <div class="row">
+          <div class="field" style="flex:1"><label>关键词</label><input id="kb-keyword" placeholder="标题关键词"></div>
+          <button class="ghost" id="btn-kb-search" style="align-self:flex-end">搜索</button>
+        </div>
+        <div class="scroll" style="margin-top:10px">
+          <table>
+            <thead><tr><th>知识ID</th><th>标题</th><th>状态</th><th>飞书来源</th></tr></thead>
+            <tbody id="kb-body"><tr><td colspan="4" class="empty">暂无数据</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 运行记录 -->
+      <section class="card span-6">
+        <h2>6. 同步运行记录</h2>
+        <div class="scroll">
+          <table>
+            <thead><tr><th>时间</th><th>类型</th><th>状态</th><th>计数</th><th>错误</th></tr></thead>
+            <tbody id="runs-body"><tr><td colspan="5" class="empty">暂无记录</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 关联 -->
+      <section class="card span-6">
+        <h2>7. 知识关联键映射</h2>
+        <div class="scroll">
+          <table>
+            <thead><tr><th>知识关联键</th><th>中台知识ID</th><th>百晓生ID</th><th>状态</th><th>应用版本</th></tr></thead>
+            <tbody id="links-body"><tr><td colspan="5" class="empty">暂无记录</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 任务 -->
+      <section class="card span-6">
+        <h2>8. 持久任务</h2>
+        <div class="scroll">
+          <table>
+            <thead><tr><th>类型</th><th>状态</th><th>目标</th><th>尝试</th><th>错误</th></tr></thead>
+            <tbody id="tasks-body"><tr><td colspan="5" class="empty">暂无任务</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </div>
+  <div class="toast" id="toast"></div>
+
+  <script src="lib/kb-runtime.js"></script>
+  <script>
+  (function () {
+    var BASE = (window.KB_RUNTIME && window.KB_RUNTIME.baseUrl) || '';
+    var API = (window.KB_RUNTIME && window.KB_RUNTIME.apiBase) || '/api/v1';
+    var token = localStorage.getItem('kb_token') || '';
+    var state = { sources: [], sourceId: null, drafts: [], mock: false };
+    var $ = function (id) { return document.getElementById(id); };
+
+    function authHeaders(extra) {
+      var headers = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = 'Bearer ' + token;
+      return Object.assign(headers, extra || {});
+    }
+    function redirectLogin() {
+      localStorage.removeItem('kb_token'); localStorage.removeItem('kb_user');
+      location.replace(BASE + '/login');
+    }
+    function toast(text, isError) {
+      var el = $('toast'); el.textContent = text; el.className = 'toast show' + (isError ? ' err' : '');
+      setTimeout(function () { el.className = 'toast'; }, 2600);
+    }
+    function showResult(value) {
+      $('result').textContent = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+    }
+    function banner(text, kind) {
+      var el = $('banner'); el.textContent = text; el.className = 'banner' + (kind ? ' ' + kind : '');
+    }
+    function api(path, options) {
+      options = options || {};
+      options.headers = authHeaders(options.headers);
+      return fetch(API + path, options).then(function (response) {
+        if (response.status === 401) { redirectLogin(); throw new Error('请先登录'); }
+        return response.json().catch(function () { return {}; }).then(function (data) {
+          if (!response.ok) {
+            var detail = data && data.detail;
+            var msg = (detail && (detail.message || detail)) || data.message || ('HTTP ' + response.status);
+            throw new Error(typeof msg === 'string' ? msg : JSON.stringify(msg));
+          }
+          return data;
+        });
+      });
+    }
+    function esc(text) {
+      return String(text == null ? '' : text).replace(/[&<>"']/g, function (ch) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+      });
+    }
+
+    function profile() {
+      if (!token) return redirectLogin();
+      fetch(API + '/auth/me', { headers: authHeaders() }).then(function (r) {
+        if (!r.ok) throw new Error('login'); return r.json();
+      }).then(function (me) {
+        $('user-label').textContent = (me && (me.display_name || me.username)) || '';
+      }).catch(redirectLogin);
+    }
+
+    function loadSources() {
+      return api('/feishu-knowledge/sources').then(function (data) {
+        state.sources = data.items || [];
+        state.mock = !!data.mock_enabled;
+        $('mock-actions').style.display = state.mock ? 'flex' : 'none';
+        if (state.mock) banner('本地 Mock 模式：不连接真实飞书，可用“Mock：插入示例正式行”和草稿“模拟审核通过”跑完整流程。', 'mock');
+        else if (data.credentials_ready) banner('已配置飞书应用凭据：同步会读写真实飞书表格，请谨慎操作。', '');
+        else banner('尚未配置飞书应用凭据，且未启用 Mock 模式。可先用 Mock 模式联调，或配置 FEISHU_APP_ID/SECRET。', '');
+        var select = $('source-select');
+        select.innerHTML = '<option value="new">＋ 新建来源</option>';
+        state.sources.forEach(function (s) {
+          var opt = document.createElement('option');
+          opt.value = s.id; opt.textContent = s.name + '（' + s.product_name + '）';
+          select.appendChild(opt);
+        });
+        if (!state.sourceId && state.sources.length) state.sourceId = state.sources[0].id;
+        select.value = state.sourceId || 'new';
+        fillSourceForm();
+        if (state.mock && !currentSource()) {
+          $('f-draft-url').value = $('f-draft-url').value || 'https://mock.feishu.cn/wiki/draft';
+          $('f-formal-url').value = $('f-formal-url').value || 'https://mock.feishu.cn/wiki/formal';
+        }
+        return data;
+      });
+    }
+    function currentSource() {
+      return state.sources.filter(function (s) { return s.id === state.sourceId; })[0] || null;
+    }
+    function fillSourceForm() {
+      var s = currentSource();
+      if (!s) return;
+      $('f-name').value = s.name || ''; $('f-business').value = s.business_type || 'self_operated';
+      $('f-product').value = s.product_name || ''; $('f-draft-url').value = s.draft_url || '';
+      $('f-draft-sheet').value = s.draft_sheet || 'Sheet1'; $('f-formal-url').value = s.formal_url || '';
+      $('f-formal-sheet').value = s.formal_sheet || '标准内容'; $('f-active').value = s.active_status || '生效中';
+      $('f-inactive').value = s.inactive_status || '已停用'; $('f-pending').value = s.pending_status || '待审核';
+      $('f-approval').value = s.approval_status || '已审核';
+    }
+    function saveSource() {
+      var existing = currentSource() || {};
+      var body = {
+        name: $('f-name').value.trim(), business_type: $('f-business').value,
+        product_name: $('f-product').value.trim(), draft_url: $('f-draft-url').value.trim(),
+        draft_sheet: $('f-draft-sheet').value.trim() || 'Sheet1',
+        formal_url: $('f-formal-url').value.trim(), formal_sheet: $('f-formal-sheet').value.trim() || '标准内容',
+        active_status: $('f-active').value.trim(), inactive_status: $('f-inactive').value.trim(),
+        pending_status: $('f-pending').value.trim(), approval_status: $('f-approval').value.trim(),
+        enabled: existing.enabled !== false, publish_enabled: !!existing.publish_enabled,
+        takeover_enabled: !!existing.takeover_enabled
+      };
+      var id = state.sourceId || 'new';
+      return api('/feishu-knowledge/sources/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(body) })
+        .then(function (data) {
+          state.sourceId = data.id; toast('来源已保存'); showResult(data); return loadSources();
+        }).then(loadSourceData).catch(function (e) { toast(e.message, true); showResult('保存失败：' + e.message); });
+    }
+    function loadSourceData() {
+      if (!state.sourceId) return Promise.resolve();
+      return Promise.all([
+        api('/feishu-knowledge/drafts?source_id=' + encodeURIComponent(state.sourceId)).then(function (d) { state.drafts = d.items || []; }),
+        api('/feishu-knowledge/sources/' + encodeURIComponent(state.sourceId) + '/runs').then(function (d) { renderRuns(d.items || []); }),
+        api('/feishu-knowledge/sources/' + encodeURIComponent(state.sourceId) + '/tasks').then(function (d) { renderTasks(d.items || []); }),
+        api('/feishu-knowledge/links?source_id=' + encodeURIComponent(state.sourceId)).then(function (d) { renderLinks(d.items || []); })
+      ]).then(function () { renderDrafts(state.drafts); }).catch(function (e) { toast(e.message, true); });
+    }
+    function renderDrafts(items) {
+      var body = $('drafts-body');
+      var rows = (items || []).filter(function (d) { return !state.sourceId || d.source_id === state.sourceId; });
+      if (!rows.length) { body.innerHTML = '<tr><td colspan="7" class="empty">暂无草稿</td></tr>'; return; }
+      body.innerHTML = rows.map(function (d) {
+        var status = d.status || '';
+        var tag = /synced|published/.test(status) ? 'ok' : (/failed|blocked/.test(status) ? 'bad' : 'warn');
+        var actions = '<button class="ghost" data-deliver="' + esc(d.id) + '">投递</button>';
+        if (state.mock) actions += ' <button class="primary" data-approve="' + esc(d.id) + '">模拟审核通过</button>';
+        actions += ' <button class="ghost" data-export="' + esc(d.id) + '">导出</button>';
+        return '<tr><td class="wrap">' + esc(d.id) + '</td><td>' + esc((d.fields || {})['主标题'] || '') +
+          '</td><td>' + esc(d.change_type) + '</td><td><span class="tag ' + tag + '">' + esc(status) +
+          '</span></td><td class="wrap">' + esc(d.correlation_key) + '</td><td class="wrap">' +
+          esc(d.target_knowledge_id || '') + '</td><td>' + actions + '</td></tr>';
+      }).join('');
+    }
+    function renderRuns(items) {
+      var body = $('runs-body');
+      if (!items.length) { body.innerHTML = '<tr><td colspan="5" class="empty">暂无记录</td></tr>'; return; }
+      body.innerHTML = items.slice(0, 50).map(function (r) {
+        return '<tr><td>' + esc((r.started_at || '').toString().replace('T', ' ').slice(0, 19)) +
+          '</td><td>' + esc(r.mode) + '</td><td>' + esc(r.status) + '</td><td class="wrap">' +
+          esc(JSON.stringify(r.counts || {})) + '</td><td class="wrap">' + esc(r.error_summary || '') + '</td></tr>';
+      }).join('');
+    }
+    function renderLinks(items) {
+      var body = $('links-body');
+      if (!items.length) { body.innerHTML = '<tr><td colspan="5" class="empty">暂无记录</td></tr>'; return; }
+      body.innerHTML = items.map(function (l) {
+        return '<tr><td class="wrap">' + esc(l.correlation_key) + '</td><td>' + esc(l.knowledge_id || '') +
+          '</td><td>' + esc(l.baixiaosheng_knowledge_id || '') + '</td><td>' + esc(l.status) +
+          '</td><td>' + esc(l.applied_version || '') + '</td></tr>';
+      }).join('');
+    }
+    function renderTasks(items) {
+      var body = $('tasks-body');
+      if (!items.length) { body.innerHTML = '<tr><td colspan="5" class="empty">暂无任务</td></tr>'; return; }
+      body.innerHTML = items.map(function (t) {
+        return '<tr><td>' + esc(t.task_type) + '</td><td>' + esc(t.status) + '</td><td class="wrap">' +
+          esc(t.target_key || '') + '</td><td>' + esc(t.attempt_count) + '</td><td class="wrap">' +
+          esc(t.last_error || '') + '</td></tr>';
+      }).join('');
+    }
+    function action(label, fn) {
+      showResult(label + '…');
+      return fn().then(function (data) { showResult(data); toast(label + '完成'); })
+        .catch(function (e) { showResult(label + '失败：' + e.message); toast(e.message, true); });
+    }
+    function syncSource(dryRun) {
+      if (!state.sourceId) return toast('请先保存来源', true);
+      return action(dryRun ? 'dry-run 同步' : '同步正式库', function () {
+        return api('/feishu-knowledge/sources/' + encodeURIComponent(state.sourceId) + '/sync?dry_run=' + (dryRun ? 'true' : 'false'), { method: 'POST' })
+          .then(function (data) { return loadSourceData().then(function () { return data; }); });
+      });
+    }
+    function pollSource() {
+      if (!state.sourceId) return toast('请先保存来源', true);
+      return action('轮询审核并发布', function () {
+        return api('/feishu-knowledge/sources/' + encodeURIComponent(state.sourceId) + '/poll', { method: 'POST' })
+          .then(function (data) { return loadSourceData().then(function () { return data; }); });
+      });
+    }
+    function draftPayload() {
+      var fields = {
+        '主标题': $('d-title').value.trim(), '副标题': $('d-subtitles').value.trim(),
+        '知识内容': $('d-content').value.trim(), '知识分类': $('d-category').value.trim(),
+        '知识来源': $('d-origin').value, '适用范围': $('d-scope').value.trim(),
+        '适用类目': $('d-product').value.trim(), '变更类型': $('d-change').value,
+        '差异及处理说明': $('d-diff').value.trim()
+      };
+      return {
+        source_id: state.sourceId, change_type: $('d-change').value,
+        target_knowledge_id: $('d-target').value.trim() || null,
+        base_version: $('d-base').value.trim(), fields: fields
+      };
+    }
+    function createDraft(deliver) {
+      if (!state.sourceId) return toast('请先保存来源', true);
+      if (!$('d-title').value.trim()) return toast('请填写主标题', true);
+      var body = draftPayload(); body.deliver = !!deliver;
+      return action(deliver ? '保存并投递草稿' : '保存草稿', function () {
+        return api('/feishu-knowledge/drafts', { method: 'POST', body: JSON.stringify(body) })
+          .then(function (data) { return loadSourceData().then(function () { return data; }); });
+      });
+    }
+    function exportDraft(id) {
+      fetch(API + '/feishu-knowledge/drafts/' + encodeURIComponent(id) + '/export', { headers: authHeaders() })
+        .then(function (response) {
+          if (!response.ok) throw new Error('导出失败 HTTP ' + response.status);
+          return response.blob();
+        }).then(function (blob) {
+          var url = URL.createObjectURL(blob); var a = document.createElement('a');
+          a.href = url; a.download = id + '.xlsx'; document.body.appendChild(a); a.click();
+          setTimeout(function () { URL.revokeObjectURL(url); a.remove(); }, 500);
+        }).catch(function (e) { toast(e.message, true); });
+    }
+    function searchKnowledge() {
+      var keyword = $('kb-keyword').value.trim();
+      var query = '/knowledge?page=1&size=20&status=published' + (keyword ? '&keyword=' + encodeURIComponent(keyword) : '');
+      api(query).then(function (data) {
+        var items = Array.isArray(data) ? data : (data.items || data.records || []);
+        var body = $('kb-body');
+        if (!items.length) { body.innerHTML = '<tr><td colspan="4" class="empty">暂无数据</td></tr>'; return; }
+        body.innerHTML = items.map(function (item) {
+          var feishu = item.feishu || {};
+          return '<tr><td class="wrap">' + esc(item.id) + '</td><td>' + esc(item.title || '') +
+            '</td><td>' + esc(item.status || '') + '</td><td class="wrap">' +
+            (feishu.source_id ? ('来源 ' + esc(feishu.source_name || feishu.source_id) + '<br>关联键 ' + esc(feishu.record_key || '')) : '<span class="muted">本地维护</span>') +
+            '</td></tr>';
+        }).join('');
+      }).catch(function (e) { toast(e.message, true); });
+    }
+    function seedMock() {
+      return action('Mock 插入示例正式行', function () {
+        return api('/feishu-knowledge/mock:seed', { method: 'POST' }).then(function (data) {
+          return loadSourceData().then(function () { return data; });
+        });
+      });
+    }
+    function resetMock() {
+      if (!confirm('清空本地 Mock 假表？不影响真实飞书。')) return;
+      return action('Mock 清空', function () { return api('/feishu-knowledge/mock:reset', { method: 'POST' }); });
+    }
+    function approveDraft(id) {
+      return action('模拟审核通过', function () {
+        return api('/feishu-knowledge/drafts/' + encodeURIComponent(id) + '/mock-approve', { method: 'POST' })
+          .then(function (data) { return loadSourceData().then(function () { return data; }); });
+      });
+    }
+
+    // ---- events ----
+    $('source-select').addEventListener('change', function () {
+      state.sourceId = this.value === 'new' ? null : this.value; fillSourceForm(); loadSourceData();
+    });
+    $('btn-save-source').addEventListener('click', saveSource);
+    $('btn-reload').addEventListener('click', function () { loadSources().then(loadSourceData); });
+    $('btn-sync-dry').addEventListener('click', function () { syncSource(true); });
+    $('btn-sync').addEventListener('click', function () { syncSource(false); });
+    $('btn-poll').addEventListener('click', pollSource);
+    $('btn-save-draft').addEventListener('click', function () { createDraft(false); });
+    $('btn-save-deliver').addEventListener('click', function () { createDraft(true); });
+    $('btn-kb-search').addEventListener('click', searchKnowledge);
+    $('btn-mock-seed').addEventListener('click', seedMock);
+    $('btn-mock-reset').addEventListener('click', resetMock);
+    $('logout').addEventListener('click', function (e) {
+      e.preventDefault(); localStorage.removeItem('kb_token'); localStorage.removeItem('kb_user'); location.replace(BASE + '/login');
+    });
+    document.addEventListener('click', function (event) {
+      var target = event.target;
+      if (!target || target.tagName !== 'BUTTON') return;
+      var deliver = target.getAttribute('data-deliver');
+      var approve = target.getAttribute('data-approve');
+      var exportId = target.getAttribute('data-export');
+      if (deliver) action('投递草稿', function () {
+        return api('/feishu-knowledge/drafts/' + encodeURIComponent(deliver) + '/deliver', { method: 'POST' })
+          .then(function (data) { return loadSourceData().then(function () { return data; }); });
+      });
+      if (approve) approveDraft(approve);
+      if (exportId) exportDraft(exportId);
+    });
+
+    profile();
+    loadSources().then(loadSourceData).then(searchKnowledge).catch(function (e) { banner(e.message, 'error'); showResult('初始化失败：' + e.message); });
+  })();
+  </script>
+</body>
+</html>

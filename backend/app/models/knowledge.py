@@ -1,4 +1,4 @@
-﻿import enum
+import enum
 from datetime import datetime
 
 from sqlalchemy import (
@@ -51,6 +51,12 @@ class Knowledge(Base):
     source_knowledge_key = Column(String(512), nullable=True, index=True)
     # Excel 源表的原始列值，仅用于追溯和导出，不在前端知识表单展示。
     source_fields = Column(JSON, default=dict)
+    # 飞书统一知识库托管：来源、知识关联键（不可变）、同步元数据。
+    # feishu_record_key 保存草稿表/正式表共用的「知识关联键」（新建 K-00001，旧键沿用），
+    # 不是行号、标题或中台 ID；发布/更新/回填均按它定位。
+    feishu_source_id = Column(String(64), nullable=True, index=True)
+    feishu_record_key = Column(String(256), nullable=True)
+    feishu_metadata = Column(JSON, default=dict, nullable=True)
     deduplication_metadata = Column(JSON, default=dict)
     created_by = Column(String(128), nullable=False)
     updated_by = Column(String(128), nullable=True)
@@ -73,6 +79,10 @@ class Knowledge(Base):
     )
 
     __table_args__ = (
+        UniqueConstraint(
+            "feishu_source_id", "feishu_record_key",
+            name="uq_knowledge_feishu_record",
+        ),
         CheckConstraint(
             "knowledge_origin IN "
             "('headquarters_standard', 'business_accumulation', "

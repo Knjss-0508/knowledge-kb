@@ -6,6 +6,9 @@ from pathlib import Path
 FRONTEND = (
     Path(__file__).resolve().parents[2] / "frontend" / "index.html"
 ).read_text(encoding="utf-8")
+UNIFIED_SCRIPT = (
+    Path(__file__).resolve().parents[2] / "frontend" / "assets" / "unified-knowledge.js"
+).read_text(encoding="utf-8")
 
 
 def _run_frontend_behavior(body: str) -> None:
@@ -28,6 +31,7 @@ globalThis.Vue = {{
     return {{mount: function() {{ return {{}}; }}}};
   }}
 }};
+new Function({json.dumps(UNIFIED_SCRIPT, ensure_ascii=False)})();
 new Function(source)();
 if (!captured || !captured.methods) throw new Error('Vue methods not captured');
 const vm = Object.assign({{}}, captured.methods);
@@ -56,6 +60,71 @@ def test_knowledge_review_exposes_a_quick_review_desk() -> None:
     assert "进入完整审核" in FRONTEND
 
 
+def test_unmanaged_sources_keep_local_drafts_and_review_entry() -> None:
+    _run_frontend_behavior(
+        r"""
+vm.f = {status: '', applicableCategoryIds: []};
+vm.feishu = {sources: [{enabled: true, takeover_enabled: false, product_name: '手机'}]};
+vm.currentUser = {role: 'super_admin'};
+vm.view = 'knowledge';
+vm.resetKnowledgePagination = function() {};
+vm.loadFeishuSources = function() {};
+vm.load = function() {};
+vm.loadUnifiedSummary = function() {};
+vm.openFeishuDrafts = function() { throw new Error('local review must not enter Feishu'); };
+assert(!vm.knowledgeFilterParams().has('formal_only'), 'unmanaged library must retain local states');
+['review','draft'].forEach(function(status) {
+  vm.openKnowledge(status);
+  assert(vm.view === 'knowledge' && vm.f.status === status, 'local state should stay accessible');
+  assert(vm.knowledgeFilterParams().get('status') === status, 'local state must reach the API');
+  assert(!vm.knowledgeFilterParams().has('formal_only'), 'local review cannot request formal-only data');
+});
+assert(vm.statusTabs().some(function(tab) { return tab.value === 'review'; }), 'review tab must remain');
+assert(vm.statusTabs().some(function(tab) { return tab.value === 'draft'; }), 'draft tab must remain');
+""",
+    )
+    assert 'title="中台候选复核"' in FRONTEND
+
+
+def test_partial_takeover_keeps_local_review_and_scopes_creation() -> None:
+    _run_frontend_behavior(
+        r"""
+vm.f = {status: '', knowledge_origin: '', business_type: 'self_operated', applicableCategoryIds: ['phone']};
+vm.feishu = {sources: [{id: 'phone-source', enabled: true, takeover_enabled: true, product_name: '手机', business_type: 'self_operated'}]};
+vm.currentUser = {role: 'super_admin'};
+vm.view = 'knowledge';
+vm.listFilterSelectedLabel = function(key,id) { return id === 'phone' ? '手机' : '平板'; };
+assert(vm.knowledgeFilterParams().get('formal_only') === 'true', 'managed formal view should keep formal filter');
+vm.f.status = 'review';
+assert(!vm.knowledgeFilterParams().has('formal_only'), 'partial takeover must not hide residual local review');
+vm.f.status = '';
+vm.f.applicableCategoryIds = ['tablet'];
+assert(!vm.unifiedHasTakeover(), 'unmanaged category must not inherit phone takeover');
+assert(!vm.knowledgeFilterParams().has('formal_only'), 'unmanaged category keeps original list');
+vm.saving = false;
+vm.can = function() { return true; };
+vm.fm = {blocks: []};
+vm.releaseContentPreviews = function() {};
+vm.createTextEditorBlock = function() { return {type: 'text', value: ''}; };
+vm.knowledgeOrigins = [{}];
+vm.businessTypes = [{}];
+vm.loadCats = function() {};
+vm.feishuMaintainItem = function() { throw new Error('unmanaged category must not open phone draft box'); };
+vm.openNew();
+assert(vm.dlg === true, 'unmanaged category should open local editor');
+let maintained = null;
+vm.feishuMaintainItem = function(item,type) { maintained = {item:item,type:type}; };
+vm.f.applicableCategoryIds = ['phone'];
+vm.openNew();
+assert(maintained.item.source_id === 'phone-source' && maintained.type === 'draft', 'managed category should open its draft box');
+vm.f.knowledge_origin = 'model_configuration';
+assert(!vm.unifiedHasTakeover() && !vm.knowledgeFilterParams().has('formal_only'), 'model configurations keep independent list');
+vm.currentUser = {role: 'visitor'};
+assert(vm.statusTabs().length === 1 && vm.statusTabs()[0].value === 'published', 'visitor must not gain local review tabs');
+""",
+    )
+
+
 def test_quick_review_supports_continuous_actions_and_keyboard_shortcuts() -> None:
     assert "通过并下一条" in FRONTEND
     assert "废弃并下一条" in FRONTEND
@@ -67,10 +136,9 @@ def test_quick_review_supports_continuous_actions_and_keyboard_shortcuts() -> No
     assert "var currentIndex = Number(this.reviewDesk && this.reviewDesk.currentIndex);" in FRONTEND
 
 
-def test_review_issue_summary_can_expand_in_list_and_desk() -> None:
+def test_legacy_review_issue_summary_stays_available_in_desk() -> None:
     assert "reviewIssueExpandedIds" in FRONTEND
     assert "toggleReviewIssue: function(item)" in FRONTEND
-    assert "{{isReviewIssueExpanded(r)?'收起原因':'查看原因'}}" in FRONTEND
     assert "{{reviewDesk.issueExpanded?'收起原因':'展开原因'}}" in FRONTEND
     assert "reviewIssueDetail: function(item)" in FRONTEND
     assert "detailFallback" in FRONTEND

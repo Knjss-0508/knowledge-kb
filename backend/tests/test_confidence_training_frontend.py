@@ -6,7 +6,7 @@ FRONTEND = (Path(__file__).resolve().parents[2] / "frontend" / "index.html").rea
 
 def test_knowledge_flow_order_and_confidence_training_sections():
     sidebar = FRONTEND[FRONTEND.index("知识沉淀"):FRONTEND.index("</aside>", FRONTEND.index("知识沉淀"))]
-    assert sidebar.index("运行监管") < sidebar.index("候选价值复核") < sidebar.index("标注质量评测")
+    assert sidebar.index("运行监管") < sidebar.index("草稿跟踪") < sidebar.index("标注质量评测")
     assert "confidenceTraining" in FRONTEND
     assert "冻结评测样本（人工真值基准）" in FRONTEND
     assert "冻结样本严格准确率" in FRONTEND

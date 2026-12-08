@@ -24,7 +24,7 @@ def test_candidate_media_can_be_preserved_or_removed_individually() -> None:
           function(match) {{ return match[1]; }}
         );
         const appSource = scripts.find(function(source) {{
-          return source.indexOf('Vue.createApp({{') !== -1;
+          return source.indexOf('Vue.createApp(') !== -1;
         }});
         let appOptions = null;
         const sandbox = {{
@@ -41,6 +41,7 @@ def test_candidate_media_can_be_preserved_or_removed_individually() -> None:
           clearTimeout: clearTimeout
         }};
         vm.createContext(sandbox);
+        vm.runInContext(fs.readFileSync(require('path').join(require('path').dirname({json.dumps(str(FRONTEND))}), 'assets/unified-knowledge.js'), 'utf8'), sandbox);
         vm.runInContext(appSource, sandbox);
         const context = {{}};
         Object.keys(appOptions.methods).forEach(function(name) {{

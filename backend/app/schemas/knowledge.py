@@ -1,4 +1,4 @@
-﻿from datetime import datetime
+from datetime import datetime
 from typing import Literal, Optional, Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -236,6 +236,9 @@ class KnowledgeResponse(BaseModel):
     source_topic_key: Optional[str] = Field(None, description="来源主题键")
     source_record_id: Optional[str] = Field(None, description="来源记录ID")
     source_knowledge_key: Optional[str] = Field(None, description="来源知识键")
+    feishu: Optional[dict[str, Any]] = Field(
+        None, description="飞书统一知识库托管信息；空值表示中台本地维护"
+    )
     import_review_metadata: dict[str, str] = Field(
         default_factory=dict,
         description="Excel 待审核知识的校验备注与来源追溯，仅用于人工审核",

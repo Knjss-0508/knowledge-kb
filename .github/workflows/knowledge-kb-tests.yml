@@ -1,0 +1,39 @@
+name: Knowledge KB tests
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: knowledge-kb-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PYTHONPATH: .:backend
+      FEISHU_MOCK_ENABLED: "false"
+      FEISHU_SYNC_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install test dependencies
+        run: python -m pip install -r backend/requirements.txt pytest==9.2.0
+      - name: Check frontend syntax
+        run: node --check frontend/assets/unified-knowledge.js
+      - name: Run backend and frontend regression tests
+        run: python -m pytest backend/tests -q --disable-warnings --tb=short

@@ -175,7 +175,8 @@ LEGACY_SCOPE_BRAND_ALIASES = {
 }
 EXTERNAL_MEDIA_TOKEN_PATTERN = re.compile(
     r"\[(?P<kind>img|video):[ \t]*"
-    r"(?P<url>https://[^\s\[\]<>\"']+)\]",
+    r"(?:\[[^\]\r\n]*\]\((?P<markdown_url>https://[^\s\[\]<>\"']+)\)"
+    r"|(?P<url>https://[^\s\[\]<>\"']+))\]",
     re.IGNORECASE,
 )
 MEDIA_PLACEHOLDER_LINE_PATTERN = re.compile(
@@ -354,7 +355,7 @@ def _content_with_external_media(value) -> str | dict[str, Any]:
             blocks.append({"type": "text", "value": segment})
 
     for match in EXTERNAL_MEDIA_TOKEN_PATTERN.finditer(text):
-        external_url = match.group("url").strip()
+        external_url = (match.group("markdown_url") or match.group("url")).strip()
         if not _is_safe_external_url(external_url):
             continue
         media_type = "image" if match.group("kind").lower() == "img" else "video"

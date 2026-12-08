@@ -799,17 +799,6 @@ def classify_questions(
         return {}, None
     if not getattr(settings, "HIGH_FREQUENCY_CLASSIFICATION_ENABLED", True):
         return {}, "DeepSeek 高频问题归类已禁用，当前只保留原子问题统计。"
-    try:
-        from app.services.model_annotation import _call_deepseek_flash
-    except ModuleNotFoundError as exc:
-        return {}, f"DeepSeek 高频问题归类依赖未安装：{exc}"
-    model_config = _model_connection_config()
-    if not (
-        str(model_config.get("base_url") or "").strip()
-        and str(model_config.get("api_key") or "").strip()
-    ):
-        return {}, "DeepSeek 高频问题归类接口未配置，已保留原子问题统计。"
-
     with _CACHE_LOCK:
         cache = _read_cache()
     output: dict[str, dict[str, str]] = {}
@@ -831,6 +820,19 @@ def classify_questions(
                 cache[key] = deterministic
         else:
             pending.append({**item, "id": key})
+
+    if not pending:
+        return output, None
+    try:
+        from app.services.model_annotation import _call_deepseek_flash
+    except ModuleNotFoundError as exc:
+        return output, f"DeepSeek 高频问题归类依赖未安装：{exc}"
+    model_config = _model_connection_config()
+    if not (
+        str(model_config.get("base_url") or "").strip()
+        and str(model_config.get("api_key") or "").strip()
+    ):
+        return output, "DeepSeek 高频问题归类接口未配置，已保留原子问题统计。"
 
     batch_size = max(
         1,

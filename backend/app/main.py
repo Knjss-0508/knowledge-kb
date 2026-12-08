@@ -23,6 +23,7 @@ from app.routes import (
     category,
     confidence_training,
     embedding_admin,
+    feishu_knowledge,
     integration,
     high_frequency,
     knowledge,
@@ -40,6 +41,7 @@ from app.services.media_deletion import run_media_deletion_worker
 from app.services.media_storage import _normalize_remote_media_path_prefix
 from app.services.model_connection import refresh_model_config_cache
 from app.services.high_frequency_pipeline import run_high_frequency_worker
+from app.services.feishu_sync_worker import run_feishu_sync_worker
 from app.services.work_order_log_verdicts import run_work_order_log_verdict_worker
 
 
@@ -118,6 +120,8 @@ async def lifespan(_: FastAPI):
             # Judge blind-label work-order numbers against the zzdy access log so
             # the gate keeps working while the Manhattan cookie is unavailable.
             workers.append(asyncio.create_task(run_work_order_log_verdict_worker(stop_event)))
+        if settings.FEISHU_SYNC_ENABLED or settings.FEISHU_MOCK_ENABLED or (settings.FEISHU_APP_ID and settings.FEISHU_APP_SECRET):
+            workers.append(asyncio.create_task(run_feishu_sync_worker(stop_event)))
     try:
         yield
     finally:
@@ -158,6 +162,7 @@ async def add_security_headers(request, call_next):
 
 
 app.include_router(knowledge.router, prefix=settings.API_V1_PREFIX)
+app.include_router(feishu_knowledge.router, prefix=settings.API_V1_PREFIX)
 app.include_router(business_type.router, prefix=settings.API_V1_PREFIX)
 app.include_router(knowledge_origin.router, prefix=settings.API_V1_PREFIX)
 app.include_router(category.router, prefix=settings.API_V1_PREFIX)
@@ -274,6 +279,11 @@ def serve_login(request: Request = None):
 @app.get("/feedback-records")
 def serve_feedback_records(request: Request = None):
     return _html_file_response(FRONTEND_DIR / "feedback-records.html", request)
+
+
+@app.get("/feishu-knowledge")
+def serve_feishu_knowledge(request: Request = None):
+    return _html_file_response(FRONTEND_DIR / "feishu-knowledge.html", request)
 
 
 @app.get("/health")

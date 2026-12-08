@@ -1,0 +1,1013 @@
+{
+  "date": "2026-12-08",
+  "timezone": "Asia/Shanghai",
+  "scope": "local isolated acceptance; no production deployment",
+  "sources": {
+    "evidence.json": {
+      "sha256": "07e55ab4a98a9e6eea3cb3cba780f2e8fa3b33794d1b83391fe58d4511237301",
+      "data": {
+        "events": [
+          {
+            "name": "isolated_schema_created",
+            "at": "2026-12-08T09:18:02.480463Z",
+            "schema": "kb_acceptance_20261208"
+          },
+          {
+            "name": "http_server_ready",
+            "at": "2026-12-08T09:18:02.867506Z",
+            "port": 8002
+          },
+          {
+            "name": "empty_baseline_completed",
+            "at": "2026-12-08T09:18:14.752775Z",
+            "elapsed_seconds": 4.06
+          },
+          {
+            "name": "waiting",
+            "at": "2026-12-08T09:18:43.021292Z",
+            "step": "stored_baseline_indexed",
+            "tasks": [
+              {
+                "kind": "baseline_finalize",
+                "status": "retry",
+                "error": "等待初始化当前内容的检索索引完成。"
+              }
+            ],
+            "vectors": [
+              {
+                "id": "A-89001",
+                "status": "running",
+                "error": ""
+              }
+            ]
+          },
+          {
+            "name": "stored_baseline_indexed",
+            "at": "2026-12-08T09:18:47.877967Z",
+            "elapsed_seconds": 30.03
+          },
+          {
+            "name": "baseline_four_images_verified",
+            "at": "2026-12-08T09:18:49.060261Z",
+            "knowledge_id": "A-89001",
+            "key": "K-90001",
+            "pending_preserved": true
+          },
+          {
+            "name": "takeover_enabled_in_isolated_schema",
+            "at": "2026-12-08T09:18:49.265728Z"
+          },
+          {
+            "name": "http_candidate_queued",
+            "at": "2026-12-08T09:18:49.513526Z",
+            "case": "covered",
+            "ingestion_id": "ing-470a443d9180",
+            "duplicate_reused": true
+          },
+          {
+            "name": "http_candidate_queued",
+            "at": "2026-12-08T09:18:49.565835Z",
+            "case": "new",
+            "ingestion_id": "ing-0169e6643f59",
+            "duplicate_reused": true
+          },
+          {
+            "name": "http_candidate_queued",
+            "at": "2026-12-08T09:18:49.618433Z",
+            "case": "supplement",
+            "ingestion_id": "ing-2d644fb4d602",
+            "duplicate_reused": true
+          },
+          {
+            "name": "http_candidate_queued",
+            "at": "2026-12-08T09:18:49.671375Z",
+            "case": "conflict",
+            "ingestion_id": "ing-93263e462e04",
+            "duplicate_reused": true
+          },
+          {
+            "name": "candidate_finished_covered",
+            "at": "2026-12-08T09:18:58.567111Z",
+            "elapsed_seconds": 8.89
+          },
+          {
+            "name": "candidate_result",
+            "at": "2026-12-08T09:18:58.577716Z",
+            "case": "covered",
+            "status": "feishu_covered",
+            "decision": {
+              "reason": "候选内容与已有知识 A-89001 在标准说明、检测方法（苹果实物查看、验机工具、出厂信息查询、官网比对）、图片链接、苹果官网查询链接、适用品类（手机）上完全一致；候选标题虽更具体，但未新增事实、条件或适用范围，也未删除任何限制条件，答疑使用权限一致，故判定为完整覆盖。",
+              "relation": "covered",
+              "target_id": null,
+              "model_name": "deepseek-flash",
+              "matched_ids": [
+                "A-89001"
+              ],
+              "merged_reply": null,
+              "merged_content": null,
+              "prompt_version": "confidence-review-correction-v1",
+              "requested_model": "deepseek-flash",
+              "resolved_model_version": "deepseek-flash"
+            },
+            "blockers": null,
+            "draft_ids": null
+          },
+          {
+            "name": "candidate_finished_new",
+            "at": "2026-12-08T09:19:05.112191Z",
+            "elapsed_seconds": 6.53
+          },
+          {
+            "name": "candidate_result",
+            "at": "2026-12-08T09:19:05.123987Z",
+            "case": "new",
+            "status": "feishu_draft_queued",
+            "decision": {
+              "reason": "候选内容为安卓手机交接前退出云账号的确认流程，包含适用条件、操作步骤、禁止索取密码及客户不在场时的暂停交接要求；已有知识 A-89001 仅涉及机型核验与出厂信息不一致处理，主题、条件、适用范围和答疑权限均不同，未被覆盖，也无补充、修改或冲突关系。",
+              "relation": "new",
+              "target_id": null,
+              "model_name": "deepseek-flash",
+              "matched_ids": [],
+              "merged_reply": null,
+              "merged_content": null,
+              "prompt_version": "confidence-review-correction-v1",
+              "requested_model": "deepseek-flash",
+              "resolved_model_version": "deepseek-flash"
+            },
+            "blockers": null,
+            "draft_ids": [
+              "D-90001"
+            ]
+          },
+          {
+            "name": "candidate_finished_supplement",
+            "at": "2026-12-08T09:19:12.402283Z",
+            "elapsed_seconds": 7.28
+          },
+          {
+            "name": "candidate_result",
+            "at": "2026-12-08T09:19:12.410720Z",
+            "case": "supplement",
+            "status": "feishu_quality_hold",
+            "decision": null,
+            "blockers": [
+              "模型尚未判定草稿可沉淀",
+              "模型置信度未达到自动投递阈值",
+              "模型要求补充来源证据",
+              "模型识别风险：evidence_source_synthetic",
+              "模型风险：topic_evidence 为空，缺少主题聚类上下文",
+              "模型风险：缺少可用验机工具的明确名称和适用范围说明",
+              "模型风险：证据来源为验收用合成业务会话，非真实业务裁决",
+              "证据风险：insufficient"
+            ],
+            "draft_ids": null
+          },
+          {
+            "name": "candidate_finished_conflict",
+            "at": "2026-12-08T09:19:17.257807Z",
+            "elapsed_seconds": 4.84
+          },
+          {
+            "name": "candidate_result",
+            "at": "2026-12-08T09:19:17.263945Z",
+            "case": "conflict",
+            "status": "feishu_quality_hold",
+            "decision": null,
+            "blockers": [
+              "模型尚未判定草稿可沉淀",
+              "模型置信度未达到自动投递阈值",
+              "模型要求补充来源证据",
+              "模型识别风险：evidence_insufficient_and_standard_conflict",
+              "模型风险：与总部现有规则结论相反，存在标准冲突",
+              "模型风险：争议未裁决，不可作为可执行标准",
+              "模型风险：证据为验收用合成会话，非真实业务裁决",
+              "证据风险：insufficient"
+            ],
+            "draft_ids": null
+          },
+          {
+            "name": "candidate_flow_finished",
+            "at": "2026-12-08T09:19:17.267268Z"
+          },
+          {
+            "name": "review_ready",
+            "at": "2026-12-08T09:19:17.268528Z",
+            "url": "http://127.0.0.1:8002/app"
+          },
+          {
+            "name": "stopped",
+            "at": "2026-12-08T09:30:35.410934Z"
+          },
+          {
+            "name": "http_server_ready",
+            "at": "2026-12-08T09:38:41.286650Z",
+            "port": 8002
+          },
+          {
+            "name": "candidate_finished_covered",
+            "at": "2026-12-08T09:38:41.340078Z",
+            "elapsed_seconds": 0.03
+          },
+          {
+            "name": "candidate_result",
+            "at": "2026-12-08T09:38:41.346435Z",
+            "case": "covered",
+            "status": "feishu_covered",
+            "decision": {
+              "reason": "候选内容与已有知识 A-89001 在标准说明、检测方法（苹果实物查看、验机工具、出厂信息查询、官网比对）、图片链接、苹果官网查询链接、适用品类（手机）上完全一致；候选标题虽更具体，但未新增事实、条件或适用范围，也未删除任何限制条件，答疑使用权限一致，故判定为完整覆盖。",
+              "relation": "covered",
+              "target_id": null,
+              "model_name": "deepseek-flash",
+              "matched_ids": [
+                "A-89001"
+              ],
+              "merged_reply": null,
+              "merged_content": null,
+              "prompt_version": "confidence-review-correction-v1",
+              "requested_model": "deepseek-flash",
+              "resolved_model_version": "deepseek-flash"
+            },
+            "blockers": null,
+            "draft_ids": null
+          },
+          {
+            "name": "candidate_finished_new",
+            "at": "2026-12-08T09:38:41.354266Z",
+            "elapsed_seconds": 0.02
+          },
+          {
+            "name": "candidate_result",
+            "at": "2026-12-08T09:38:41.358790Z",
+            "case": "new",
+            "status": "feishu_draft_queued",
+            "decision": {
+              "reason": "候选内容为安卓手机交接前退出云账号的确认流程，包含适用条件、操作步骤、禁止索取密码及客户不在场时的暂停交接要求；已有知识 A-89001 仅涉及机型核验与出厂信息不一致处理，主题、条件、适用范围和答疑权限均不同，未被覆盖，也无补充、修改或冲突关系。",
+              "relation": "new",
+              "target_id": null,
+              "model_name": "deepseek-flash",
+              "matched_ids": [],
+              "merged_reply": null,
+              "merged_content": null,
+              "prompt_version": "confidence-review-correction-v1",
+              "requested_model": "deepseek-flash",
+              "resolved_model_version": "deepseek-flash"
+            },
+            "blockers": null,
+            "draft_ids": [
+              "D-90001"
+            ]
+          },
+          {
+            "name": "candidate_finished_supplement",
+            "at": "2026-12-08T09:38:41.365038Z",
+            "elapsed_seconds": 0.0
+          },
+          {
+            "name": "candidate_result",
+            "at": "2026-12-08T09:38:41.371547Z",
+            "case": "supplement",
+            "status": "feishu_quality_hold",
+            "decision": null,
+            "blockers": [
+              "模型尚未判定草稿可沉淀",
+              "模型置信度未达到自动投递阈值",
+              "模型要求补充来源证据",
+              "模型识别风险：evidence_source_synthetic",
+              "模型风险：topic_evidence 为空，缺少主题聚类上下文",
+              "模型风险：缺少可用验机工具的明确名称和适用范围说明",
+              "模型风险：证据来源为验收用合成业务会话，非真实业务裁决",
+              "证据风险：insufficient"
+            ],
+            "draft_ids": null
+          },
+          {
+            "name": "candidate_finished_conflict",
+            "at": "2026-12-08T09:38:41.378321Z",
+            "elapsed_seconds": 0.0
+          },
+          {
+            "name": "candidate_result",
+            "at": "2026-12-08T09:38:41.384490Z",
+            "case": "conflict",
+            "status": "feishu_quality_hold",
+            "decision": null,
+            "blockers": [
+              "模型尚未判定草稿可沉淀",
+              "模型置信度未达到自动投递阈值",
+              "模型要求补充来源证据",
+              "模型识别风险：evidence_insufficient_and_standard_conflict",
+              "模型风险：与总部现有规则结论相反，存在标准冲突",
+              "模型风险：争议未裁决，不可作为可执行标准",
+              "模型风险：证据为验收用合成会话，非真实业务裁决",
+              "证据风险：insufficient"
+            ],
+            "draft_ids": null
+          },
+          {
+            "name": "candidate_flow_finished",
+            "at": "2026-12-08T09:38:41.387346Z"
+          },
+          {
+            "name": "review_ready",
+            "at": "2026-12-08T09:38:41.388515Z",
+            "url": "http://127.0.0.1:8002/app"
+          },
+          {
+            "name": "stopped",
+            "at": "2026-12-08T09:46:39.287883Z"
+          }
+        ],
+        "cases": {
+          "covered": {
+            "ingestion_id": "ing-470a443d9180",
+            "http_status": 202,
+            "status": "feishu_covered",
+            "tracking": {
+              "status": "covered",
+              "decision": {
+                "reason": "候选内容与已有知识 A-89001 在标准说明、检测方法（苹果实物查看、验机工具、出厂信息查询、官网比对）、图片链接、苹果官网查询链接、适用品类（手机）上完全一致；候选标题虽更具体，但未新增事实、条件或适用范围，也未删除任何限制条件，答疑使用权限一致，故判定为完整覆盖。",
+                "relation": "covered",
+                "target_id": null,
+                "model_name": "deepseek-flash",
+                "matched_ids": [
+                  "A-89001"
+                ],
+                "merged_reply": null,
+                "merged_content": null,
+                "prompt_version": "confidence-review-correction-v1",
+                "requested_model": "deepseek-flash",
+                "resolved_model_version": "deepseek-flash"
+              },
+              "task_ids": [
+                "fst-a55533f035af4292b0be0b5e53f43678"
+              ],
+              "comparison": [
+                {
+                  "reason": "候选内容与已有知识 A-89001 在标准说明、检测方法（苹果实物查看、验机工具、出厂信息查询、官网比对）、图片链接、苹果官网查询链接、适用品类（手机）上完全一致；候选标题虽更具体，但未新增事实、条件或适用范围，也未删除任何限制条件，答疑使用权限一致，故判定为完整覆盖。",
+                  "relation": "covered",
+                  "target_id": null,
+                  "model_name": "deepseek-flash",
+                  "matched_ids": [
+                    "A-89001"
+                  ],
+                  "merged_reply": null,
+                  "merged_content": null,
+                  "prompt_version": "confidence-review-correction-v1",
+                  "requested_model": "deepseek-flash",
+                  "resolved_model_version": "deepseek-flash"
+                }
+              ],
+              "source_ids": [
+                "fss-bb221b973d8c4c65ae6c149569020eb4"
+              ],
+              "total_rows": 1,
+              "checkpoints": {},
+              "matched_rows": 1,
+              "completed_sources": [
+                "fss-bb221b973d8c4c65ae6c149569020eb4"
+              ]
+            }
+          },
+          "new": {
+            "ingestion_id": "ing-0169e6643f59",
+            "http_status": 202,
+            "status": "feishu_draft_queued",
+            "tracking": {
+              "status": "draft_queued",
+              "decision": {
+                "reason": "候选内容为安卓手机交接前退出云账号的确认流程，包含适用条件、操作步骤、禁止索取密码及客户不在场时的暂停交接要求；已有知识 A-89001 仅涉及机型核验与出厂信息不一致处理，主题、条件、适用范围和答疑权限均不同，未被覆盖，也无补充、修改或冲突关系。",
+                "relation": "new",
+                "target_id": null,
+                "model_name": "deepseek-flash",
+                "matched_ids": [],
+                "merged_reply": null,
+                "merged_content": null,
+                "prompt_version": "confidence-review-correction-v1",
+                "requested_model": "deepseek-flash",
+                "resolved_model_version": "deepseek-flash"
+              },
+              "task_ids": [
+                "fst-2ebad091200b49f69ca818c15d8f0a20"
+              ],
+              "draft_ids": [
+                "D-90001"
+              ],
+              "comparison": [
+                {
+                  "reason": "候选内容为安卓手机交接前退出云账号的确认流程，包含适用条件、操作步骤、禁止索取密码及客户不在场时的暂停交接要求；已有知识 A-89001 仅涉及机型核验与出厂信息不一致处理，主题、条件、适用范围和答疑权限均不同，未被覆盖，也无补充、修改或冲突关系。",
+                  "relation": "new",
+                  "target_id": null,
+                  "model_name": "deepseek-flash",
+                  "matched_ids": [],
+                  "merged_reply": null,
+                  "merged_content": null,
+                  "prompt_version": "confidence-review-correction-v1",
+                  "requested_model": "deepseek-flash",
+                  "resolved_model_version": "deepseek-flash"
+                }
+              ],
+              "source_ids": [
+                "fss-bb221b973d8c4c65ae6c149569020eb4"
+              ],
+              "total_rows": 1,
+              "checkpoints": {},
+              "matched_rows": 1,
+              "completed_sources": [
+                "fss-bb221b973d8c4c65ae6c149569020eb4"
+              ]
+            }
+          },
+          "supplement": {
+            "ingestion_id": "ing-2d644fb4d602",
+            "http_status": 202,
+            "status": "feishu_quality_hold",
+            "tracking": {
+              "status": "quality_hold",
+              "task_ids": [
+                "fst-76009984acf64e63b50b709ccd7c40fe"
+              ],
+              "source_ids": [
+                "fss-bb221b973d8c4c65ae6c149569020eb4"
+              ],
+              "blocking_reasons": [
+                "模型尚未判定草稿可沉淀",
+                "模型置信度未达到自动投递阈值",
+                "模型要求补充来源证据",
+                "模型识别风险：evidence_source_synthetic",
+                "模型风险：topic_evidence 为空，缺少主题聚类上下文",
+                "模型风险：缺少可用验机工具的明确名称和适用范围说明",
+                "模型风险：证据来源为验收用合成业务会话，非真实业务裁决",
+                "证据风险：insufficient"
+              ]
+            }
+          },
+          "conflict": {
+            "ingestion_id": "ing-93263e462e04",
+            "http_status": 202,
+            "status": "feishu_quality_hold",
+            "tracking": {
+              "status": "quality_hold",
+              "task_ids": [
+                "fst-8b440d62727e44a9b14f331dc528bb81"
+              ],
+              "source_ids": [
+                "fss-bb221b973d8c4c65ae6c149569020eb4"
+              ],
+              "blocking_reasons": [
+                "模型尚未判定草稿可沉淀",
+                "模型置信度未达到自动投递阈值",
+                "模型要求补充来源证据",
+                "模型识别风险：evidence_insufficient_and_standard_conflict",
+                "模型风险：与总部现有规则结论相反，存在标准冲突",
+                "模型风险：争议未裁决，不可作为可执行标准",
+                "模型风险：证据为验收用合成会话，非真实业务裁决",
+                "证据风险：insufficient"
+              ]
+            }
+          }
+        },
+        "baseline_done": true,
+        "takeover_done": true,
+        "flow_ready": true
+      }
+    },
+    "mutation-evidence.json": {
+      "sha256": "2e367d81e06031a19343a296142482d9758fe004db6d9f9ec43e982c5a3959b7",
+      "data": [
+        {
+          "name": "poll_task_completed",
+          "at": "2026-12-08T09:25:39.398252Z",
+          "elapsed_seconds": 3.05
+        },
+        {
+          "name": "new_draft_fully_synced",
+          "at": "2026-12-08T09:26:05.184128Z",
+          "elapsed_seconds": 25.78
+        },
+        {
+          "name": "new_approved_version_searchable",
+          "at": "2026-12-08T09:26:07.361595Z",
+          "knowledge_id": "A-90001",
+          "draft_id": "D-90001",
+          "key": "K-90002",
+          "original_preserved": true
+        },
+        {
+          "name": "failed",
+          "at": "2026-12-08T09:26:07.430886Z",
+          "error_type": "KeyError",
+          "message": "'id'"
+        },
+        {
+          "name": "poll_task_completed",
+          "at": "2026-12-08T09:28:04.148708Z",
+          "elapsed_seconds": 3.03
+        },
+        {
+          "name": "new_draft_fully_synced",
+          "at": "2026-12-08T09:28:04.164034Z",
+          "elapsed_seconds": 0.01
+        },
+        {
+          "name": "new_approved_version_searchable",
+          "at": "2026-12-08T09:28:05.692782Z",
+          "knowledge_id": "A-90001",
+          "draft_id": "D-90001",
+          "key": "K-90002",
+          "original_preserved": true
+        },
+        {
+          "name": "revision_delivered",
+          "at": "2026-12-08T09:28:05.761851Z",
+          "elapsed_seconds": 0.0
+        },
+        {
+          "name": "poll_task_completed",
+          "at": "2026-12-08T09:28:10.916161Z",
+          "elapsed_seconds": 2.01
+        },
+        {
+          "name": "revision_fully_synced",
+          "at": "2026-12-08T09:28:34.263848Z",
+          "elapsed_seconds": 23.34
+        },
+        {
+          "name": "same_key_revision_verified",
+          "at": "2026-12-08T09:28:35.376048Z",
+          "knowledge_id": "A-89001",
+          "draft_id": "D-90002",
+          "key": "K-90001",
+          "images": 4
+        },
+        {
+          "name": "pull_task_completed",
+          "at": "2026-12-08T09:28:43.175600Z",
+          "elapsed_seconds": 4.05
+        },
+        {
+          "name": "manual_standard_update_indexed",
+          "at": "2026-12-08T09:28:49.346418Z",
+          "elapsed_seconds": 6.17
+        },
+        {
+          "name": "manual_standard_snapshot_and_three_queries_verified",
+          "at": "2026-12-08T09:28:51.529480Z",
+          "images": 4
+        },
+        {
+          "name": "pull_task_completed",
+          "at": "2026-12-08T09:28:58.952512Z",
+          "elapsed_seconds": 4.03
+        },
+        {
+          "name": "pull_task_completed",
+          "at": "2026-12-08T09:29:06.244272Z",
+          "elapsed_seconds": 4.03
+        },
+        {
+          "name": "both_audience_reindexed",
+          "at": "2026-12-08T09:29:11.332692Z",
+          "elapsed_seconds": 5.09
+        },
+        {
+          "name": "pull_task_completed",
+          "at": "2026-12-08T09:29:18.866108Z",
+          "elapsed_seconds": 4.03
+        },
+        {
+          "name": "pull_task_completed",
+          "at": "2026-12-08T09:29:26.144541Z",
+          "elapsed_seconds": 4.05
+        },
+        {
+          "name": "restored_record_indexed",
+          "at": "2026-12-08T09:29:30.230860Z",
+          "elapsed_seconds": 4.08
+        },
+        {
+          "name": "audience_and_deprecate_restore_verified",
+          "at": "2026-12-08T09:29:30.254837Z",
+          "same_id": true
+        },
+        {
+          "name": "expired_lease_recovered",
+          "at": "2026-12-08T09:29:34.306655Z",
+          "elapsed_seconds": 4.03
+        },
+        {
+          "name": "mutations_completed",
+          "at": "2026-12-08T09:29:34.307762Z"
+        }
+      ]
+    },
+    "recovery-evidence.json": {
+      "sha256": "3ff7f776efda6a813f5da9d254c538c3fc220ab55babedfa125e96a8c966182f",
+      "data": {
+        "events": [
+          {
+            "name": "delivery_response_lost_after_real_write",
+            "at": "2026-12-08T09:35:48.169568Z",
+            "draft_id": "D-90003",
+            "key": "K-90003"
+          },
+          {
+            "name": "publication_response_lost_after_real_write",
+            "at": "2026-12-08T09:36:02.648833Z",
+            "key": "K-90003",
+            "saved_intent": true
+          },
+          {
+            "name": "finalize_waited_for_current_index",
+            "at": "2026-12-08T09:36:15.785168Z",
+            "attempt_count": 0
+          },
+          {
+            "name": "process_restart_recovered_without_duplicate",
+            "at": "2026-12-08T09:36:20.653431Z",
+            "knowledge_id": "A-90002",
+            "key": "K-90003",
+            "draft_id": "D-90003"
+          },
+          {
+            "name": "manual_ids_registered_and_reapproval_required",
+            "at": "2026-12-08T09:36:37.279787Z",
+            "key": "K-90004",
+            "draft_id": "D-90004"
+          }
+        ],
+        "draft_id": "D-90003",
+        "key": "K-90003",
+        "delivery_task_id": "fst-891ff4a16d8243489b40cc3c9522e3a5",
+        "publication_task_id": "fst-67187c9dcb394a44af270a2c0c5e99f4",
+        "knowledge_id": "A-90002",
+        "manual_key": "K-90004",
+        "manual_draft_id": "D-90004"
+      }
+    },
+    "identity-evidence.json": {
+      "sha256": "624e8b14b6893dab66d663283f44223b5934a29c25274b51bc0935e2fbd2b6f2",
+      "data": [
+        {
+          "name": "row_sort_and_column_reorder_preserved_all_ids",
+          "at": "2026-12-08T09:52:40.873225Z"
+        },
+        {
+          "name": "same_title_distinct_keys_did_not_merge",
+          "at": "2026-12-08T09:53:16.618366Z"
+        },
+        {
+          "name": "withdrawn_approval_blocked_old_publication",
+          "at": "2026-12-08T09:53:27.904854Z"
+        },
+        {
+          "name": "missing_formal_hid_answer_and_same_key_restore_kept_id",
+          "at": "2026-12-08T09:53:41.739807Z"
+        }
+      ]
+    },
+    "schedule-evidence.json": {
+      "sha256": "8860f89f87d01c2bc4e47b20c1b07e916ec5ef6a52b9cea41d6bbfd3487525aa",
+      "data": {
+        "scheduled_pulls": [
+          {
+            "kind": "pull",
+            "status": "success",
+            "identity": "schedule:2026-12-03T09:38:37.503235",
+            "error": ""
+          }
+        ],
+        "next_run_is_future": true,
+        "disabled_source_tasks": 0,
+        "poll_tasks": {
+          "success": 53
+        }
+      }
+    },
+    "scale-evidence.json": {
+      "sha256": "2dedd4c216e1898f088a1a67645523e2d59c0a55e52f510458e91bb4ebe0dc5a",
+      "data": {
+        "synthetic_knowledge_rows": 1200,
+        "comparison_chunks": 100,
+        "persisted_resumptions": 99,
+        "elapsed_seconds": 15.937,
+        "all_rows_compared_once": true,
+        "late_match_prevented_duplicate": true,
+        "real_model_used": false,
+        "real_feishu_used": false,
+        "production_capacity_claim": false
+      }
+    },
+    "supplement-evidence.json": {
+      "sha256": "7b201af956d2eeb2fa3adf0ffb9bb801b056f706b2fe34015787da062b9ec7f6",
+      "data": [
+        {
+          "name": "real_model_supplement_result",
+          "at": "2026-12-08T10:02:08.246599Z",
+          "status": "feishu_draft_queued",
+          "decision": {
+            "reason": "已有知识A-89001仅给出“机型即设备的官方名称”这一基础定义，候选在同一核验项（机型核验与出厂信息不一致处理）上补齐了检测方法（苹果实物查看路径、验机工具、IMEI/SN出厂信息查询、官网产品页比对）、不一致时的处理结论（勾选设备机况不支持回收）、官网查询链接及图示，属于对已有知识缺少步骤、说明、条件和图示的补充，且不改变原有结论，故判为supplement。A-90001、A-90002为不同业务主题，不构成覆盖。",
+            "relation": "supplement",
+            "target_id": "A-89001",
+            "model_name": "deepseek-flash",
+            "matched_ids": [
+              "A-89001"
+            ],
+            "merged_reply": "请先在设置-通用-关于本机查看型号名称，结合验机工具、出厂信息和实物配置核验。出厂机型与实物机型不符时勾选设备机况不支持回收。",
+            "merged_content": "【标准说明】1.机型即设备的官方名称。2.勾选机型时以设备实物特征（外观样式、功能配置、处理器型号）相符的机型为准，如查询（官网/爬虫/公众号）的出厂机型与实物机型不符，需要勾选【设备机况不支持回收】。\n【检测方法】【苹果】实物查看：打开设置-通用-关于本机-型号名称。\n[img:https://pic1.zhuanstatic.com/zhuanzh/e4037636-5ed0-4642-a320-51c6a3857f98.png]\n3.【苹果】：苹果设备可连接验机工具（一根线/验机侠）查看机型。\n[img:https://pic3.zhuanstatic.com/zhuanzh/9e29c661-5887-4ddd-bea3-1550d3e8f02d.png]\n4.出厂信息查询：使用设备的IMEI或SN到对应品牌官网/爬虫/公众号查询出厂机型。\n[img:https://pic2.zhuanstatic.com/zhuanzh/23529e27-f3f6-442e-818f-ce14f1102fbf.png]\n[img:https://pic5.zhuanstatic.com/zhuanzh/3ce44068-b8b0-4eae-a063-1e3ea6a22eed.png]\n5.通过实物特征（外观样式、功能配置、处理器型号）到官网的产品介绍页进行比对。\n6.各品牌查询出厂信息官网链接：【苹果】：https://checkcoverage.apple.com/cn/zh",
+            "prompt_version": "confidence-review-correction-v1",
+            "requested_model": "deepseek-flash",
+            "resolved_model_version": "deepseek-flash"
+          },
+          "blockers": null
+        },
+        {
+          "name": "supplement_kept_target_key_base_and_four_images",
+          "at": "2026-12-08T10:02:08.251201Z",
+          "draft_id": "D-90006"
+        },
+        {
+          "name": "original_standard_body_restored",
+          "at": "2026-12-08T10:02:18.026186Z"
+        }
+      ]
+    },
+    "model-relations-evidence.json": {
+      "sha256": "5b3349d94a4a5611d39aa73a038716ce1cd0fca4195e2f5667e457c3c4fce157",
+      "data": {
+        "conflict": {
+          "relation": "conflict",
+          "matched_ids": [
+            "A-acceptance-standard"
+          ],
+          "target_id": "A-acceptance-standard",
+          "reason": "候选与已有总部标准在相同适用条件（手机、出厂查询机型与实物不符）下结论相反：已有标准要求勾选设备机况不支持回收，候选称业务说法为仍按出厂机型回收、不勾选不支持回收。属于需人工裁决的冲突，不能直接判为 update。",
+          "merged_content": null,
+          "merged_reply": null,
+          "requested_model": "deepseek-flash",
+          "model_name": "deepseek-flash",
+          "resolved_model_version": "deepseek-flash",
+          "prompt_version": "confidence-review-correction-v1"
+        },
+        "update": {
+          "relation": "update",
+          "matched_ids": [
+            "A-acceptance-standard"
+          ],
+          "target_id": "A-acceptance-standard",
+          "reason": "候选明确针对已有知识A-acceptance-standard中“出厂查询机型与实物机型不符时，勾选设备机况不支持回收”这一原规则，指出该规则已被总部2026年12月8日修订文件替换，属于对原有明确目标的过期/错误内容修正，而非新增主题或补充步骤。候选保留基础定义和实物特征核验规则不变，仅更新不符时的处理流程，因此判定为update。",
+          "merged_content": "机型即官方名称，以实物特征为准。出厂查询机型与实物机型不符时，必须先联系质检负责人复核，复核确认不符后才勾选设备机况不支持回收。基础定义和实物特征核验规则不变。",
+          "merged_reply": "实物与出厂机型不符时，需先联系质检负责人复核，复核确认不符后才勾选设备机况不支持回收。",
+          "requested_model": "deepseek-flash",
+          "model_name": "deepseek-flash",
+          "resolved_model_version": "deepseek-flash",
+          "prompt_version": "confidence-review-correction-v1"
+        }
+      }
+    },
+    "cleanup-evidence.json": {
+      "sha256": "793aebd2bd0c469d23e005d7605112c964e3c1db03231c1ed48fc5fd5a123c0d",
+      "data": {
+        "at": "2026-12-08T10:10:58.566231Z",
+        "isolated_source_disabled": true,
+        "tables": {
+          "draft": {
+            "cleared_test_rows": 6,
+            "remaining_business_rows": 0,
+            "header_unchanged": true,
+            "identities": [
+              {
+                "key": "K-90002",
+                "draft_id": "D-90001"
+              },
+              {
+                "key": "K-90001",
+                "draft_id": "D-90002"
+              },
+              {
+                "key": "K-90003",
+                "draft_id": "D-90003"
+              },
+              {
+                "key": "K-90004",
+                "draft_id": "D-90004"
+              },
+              {
+                "key": "K-90005",
+                "draft_id": "D-90005"
+              },
+              {
+                "key": "K-90001",
+                "draft_id": "D-90006"
+              }
+            ]
+          },
+          "formal": {
+            "cleared_test_rows": 3,
+            "remaining_business_rows": 0,
+            "header_unchanged": true,
+            "identities": [
+              {
+                "key": "K-90001",
+                "draft_id": ""
+              },
+              {
+                "key": "K-90002",
+                "draft_id": ""
+              },
+              {
+                "key": "K-90003",
+                "draft_id": ""
+              }
+            ]
+          }
+        },
+        "local_evidence": {
+          "knowledge": [
+            {
+              "id": "A-89002",
+              "key": null,
+              "status": "review"
+            },
+            {
+              "id": "A-90001",
+              "key": "K-90002",
+              "status": "published"
+            },
+            {
+              "id": "A-90002",
+              "key": "K-90003",
+              "status": "published"
+            },
+            {
+              "id": "A-89001",
+              "key": "K-90001",
+              "status": "published"
+            }
+          ],
+          "drafts": [
+            {
+              "id": "D-90002",
+              "key": "K-90001",
+              "status": "synced"
+            },
+            {
+              "id": "D-90001",
+              "key": "K-90002",
+              "status": "synced"
+            },
+            {
+              "id": "D-90003",
+              "key": "K-90003",
+              "status": "synced"
+            },
+            {
+              "id": "D-90004",
+              "key": "K-90004",
+              "status": "awaiting_review"
+            },
+            {
+              "id": "D-90005",
+              "key": "K-90005",
+              "status": "awaiting_review"
+            },
+            {
+              "id": "D-90006",
+              "key": "K-90001",
+              "status": "awaiting_review"
+            }
+          ],
+          "tasks": 107,
+          "vector_statuses": [
+            {
+              "knowledge_id": "A-89001",
+              "status": "superseded"
+            },
+            {
+              "knowledge_id": "A-89001",
+              "status": "superseded"
+            },
+            {
+              "knowledge_id": "A-90001",
+              "status": "superseded"
+            },
+            {
+              "knowledge_id": "A-89001",
+              "status": "superseded"
+            },
+            {
+              "knowledge_id": "A-89001",
+              "status": "superseded"
+            },
+            {
+              "knowledge_id": "A-90002",
+              "status": "completed"
+            },
+            {
+              "knowledge_id": "A-90001",
+              "status": "superseded"
+            },
+            {
+              "knowledge_id": "A-90001",
+              "status": "superseded"
+            },
+            {
+              "knowledge_id": "A-90001",
+              "status": "completed"
+            },
+            {
+              "knowledge_id": "A-89001",
+              "status": "superseded"
+            },
+            {
+              "knowledge_id": "A-89001",
+              "status": "superseded"
+            },
+            {
+              "knowledge_id": "A-89001",
+              "status": "superseded"
+            },
+            {
+              "knowledge_id": "A-89001",
+              "status": "superseded"
+            },
+            {
+              "knowledge_id": "A-89001",
+              "status": "completed"
+            }
+          ]
+        }
+      }
+    },
+    "final-health.json": {
+      "sha256": "82c1d1b5f835ad03d6660bfadca3eb888611ba6c62ecc3059999d8293de5eae2",
+      "data": {
+        "service": {
+          "/health": 200,
+          "/ready": 200,
+          "/app": 200,
+          "/assets/unified-knowledge.js": 200
+        },
+        "primary_source": {
+          "enabled": true,
+          "takeover_enabled": false,
+          "publish_enabled": false,
+          "baseline_confirmed_at": null
+        },
+        "active_primary_tasks": 0,
+        "formal_rows": 0,
+        "draft_rows": 0
+      }
+    }
+  },
+  "media_browser": {
+    "image_loaded_dimensions": [
+      [
+        2048,
+        2732
+      ],
+      [
+        1200,
+        2670
+      ],
+      [
+        1101,
+        680
+      ],
+      [
+        554,
+        984
+      ]
+    ],
+    "video": {
+      "duration_seconds": 52.208333,
+      "size": [
+        854,
+        480
+      ],
+      "observed_current_time": 19.903643,
+      "paused": false,
+      "readyState": 4,
+      "error": null
+    }
+  },
+  "checks": {
+    "windows_suite": {
+      "passed": 1361,
+      "skipped": 1,
+      "deselected": 6,
+      "subtests_passed": 115,
+      "seconds": 70.09
+    },
+    "container_safety_tests": {
+      "passed": 41,
+      "seconds": 8.04,
+      "network": "none",
+      "source_mounts": "readonly"
+    },
+    "latest_affected_tests": {
+      "passed": 52,
+      "subtests_passed": 2,
+      "seconds": 9.16
+    }
+  }
+}
