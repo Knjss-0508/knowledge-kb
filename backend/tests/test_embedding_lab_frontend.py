@@ -28,6 +28,10 @@ class EmbeddingLabFrontendContractTests(unittest.TestCase):
             "</script>",
             1,
         )[0]
+        cls.unified_script = (
+            Path(__file__).resolve().parents[2]
+            / "frontend" / "assets" / "unified-knowledge.js"
+        ).read_text(encoding="utf-8")
 
     def run_frontend_behavior(self, body: str) -> None:
         harness = f"""
@@ -40,6 +44,7 @@ globalThis.Vue = {{
     return {{mount: function() {{ return {{}}; }}}};
   }}
 }};
+new Function({json.dumps(self.unified_script, ensure_ascii=False)})();
 new Function(source)();
 if (!captured || !captured.methods) throw new Error('Vue methods not captured');
 const vm = Object.assign({{}}, captured.methods);

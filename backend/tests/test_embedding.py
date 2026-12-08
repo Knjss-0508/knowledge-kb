@@ -8,6 +8,7 @@ from app.services.embedding import (
     EmbeddingServiceUnavailable,
     close_embedding_client,
     embed_texts,
+    embedding_request_timeout,
 )
 
 
@@ -103,6 +104,24 @@ class EmbeddingProviderTests(unittest.TestCase):
 
         client_class.assert_called_once()
         self.assertEqual(client.post.call_count, 2)
+
+    @patch("app.services.embedding.httpx.Client")
+    def test_task_timeout_restores_after_error_and_explicit_override_wins(self, client_class):
+        settings.EMBEDDING_PROVIDER = "openai_compatible"
+        client = client_class.return_value
+        response = Mock()
+        response.json.return_value = {"data": [{"embedding": [0.1, 0.2]}]}
+        client.post.return_value = response
+
+        with self.assertRaisesRegex(RuntimeError, "后台任务中断"):
+            with embedding_request_timeout(180):
+                embed_texts(["后台任务"])
+                self.assertEqual(client.post.call_args.kwargs["timeout"].read, 180)
+                embed_texts(["明确指定"], timeout_seconds=12)
+                self.assertEqual(client.post.call_args.kwargs["timeout"].read, 12)
+                raise RuntimeError("后台任务中断")
+        embed_texts(["即时检索"])
+        self.assertEqual(client.post.call_args.kwargs["timeout"].read, settings.EMBEDDING_TIMEOUT_SECONDS)
 
     @patch("app.services.embedding.httpx.Client")
     def test_endpoint_change_rebuilds_embedding_client(self, client_class):

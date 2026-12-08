@@ -441,6 +441,7 @@ class DeduplicationWorkflowTests(unittest.TestCase):
             title="旧知识内容",
             status=KnowledgeStatus.REVIEW,
             source="manual",
+            knowledge_origin="business_accumulation",
             business_type="self_operated",
             category_id="cat-case-analysis",
             created_by="editor",

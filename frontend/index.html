@@ -583,6 +583,7 @@
     @media(max-width:1000px){.confidence-steps{grid-template-columns:repeat(5,minmax(0,1fr));row-gap:18px}.confidence-step:nth-child(5):after{display:none}.confidence-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
     @media(max-width:650px){.confidence-page{padding:20px 14px 30px}.confidence-hero{align-items:flex-start;flex-direction:column}.confidence-steps{grid-template-columns:repeat(3,minmax(0,1fr));row-gap:16px}.confidence-step:after{display:none}.confidence-kpis{gap:9px}.confidence-kpi{padding:13px}.confidence-kpi-value{font-size:23px}.confidence-panel{padding:15px 13px}}
   </style>
+  <link rel="stylesheet" href="/assets/unified-knowledge.css?v=20261208">
 </head>
 <body>
 <div id="app">
@@ -596,7 +597,10 @@
         <div class="nav-item nav-group-head" :class="{active:isKnowledgeFlowView()}" @click="toggleKnowledgeMenu()"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5z"></path><path d="M4 5.5v16"></path><path d="M8 7h8M8 11h8"></path></svg></span><span class="nav-group-label">知识沉淀</span><span class="nav-group-chevron" :class="{open:knowledgeMenuOpen}" aria-hidden="true">⌄</span></div>
         <div class="nav-subitems" v-show="knowledgeMenuOpen">
           <div v-if="can('knowledge:submit')" class="nav-subitem" :class="{on:view==='automationMonitor'}" title="运行监管" @click="openAutomationMonitor"><span class="nav-subdot" aria-hidden="true"></span>运行监管</div>
-          <div v-if="can('knowledge:submit')" class="nav-subitem" :class="{on:view==='candidateReviews'}" title="候选价值复核" @click="openCandidateReviews"><span class="nav-subdot" aria-hidden="true"></span>候选价值复核</div>
+          <div v-if="can('knowledge:submit')" class="nav-subitem" :class="{on:view==='candidateReviews'}" title="中台候选复核" @click="openCandidateReviews"><span class="nav-subdot" aria-hidden="true"></span>中台候选复核</div>
+          <div v-if="can('knowledge:submit')" class="nav-subitem" :class="{on:view==='feishuDrafts'}" title="草稿跟踪" @click="openFeishuDrafts"><span class="nav-subdot" aria-hidden="true"></span>草稿跟踪</div>
+          <div class="nav-subitem" :class="{on:view==='feishuRuns'}" title="同步记录" @click="openFeishuRuns"><span class="nav-subdot" aria-hidden="true"></span>同步记录</div>
+          <div v-if="can('account:manage')" class="nav-subitem" :class="{on:view==='feishuAccess'}" title="飞书知识库接入" @click="openFeishuAccess"><span class="nav-subdot" aria-hidden="true"></span>飞书知识库接入</div>
           <div v-if="can('knowledge:submit')" class="nav-subitem" :class="{on:view==='confidenceTraining'}" title="标注质量评测与 Prompt 优化" @click="openConfidenceTraining"><span class="nav-subdot" aria-hidden="true"></span>标注质量评测</div>
           <div class="nav-subitem" :class="{on:view==='highFrequency'}" title="高频问题" @click="openHighFrequency"><span class="nav-subdot" aria-hidden="true"></span>高频问题</div>
         </div>
@@ -735,6 +739,10 @@
       <button class="btn bs" v-if="can('knowledge:approve') && f.status==='review' && knowledgePagination.total" @click="openReviewDesk()">进入审核工作台</button>
       <button class="btn bp" v-if="can('knowledge:create')" @click="openNew">+ 新建知识</button>
     </div>
+    <div class="uk-notice" v-if="unifiedHasTakeover()"><b>飞书统一维护</b><span>已接管品类在飞书修改和人工审核，中台自动发布、同步和检索；未接管知识仍在中台维护。</span><button class="uk-click" @click="feishu.showFlow=!feishu.showFlow">{{feishu.showFlow?'收起流程':'查看流程'}}</button><span v-if="feishu.mock" class="tg tg-r">本地模拟模式</span></div>
+    <div class="uk-notice" v-else><b>中台维护</b><span>当前范围未开启飞书接管，可继续在中台新建、修改和审核；配置飞书来源不会自动替换现有知识。</span></div>
+    <div class="uk-flow" v-if="unifiedHasTakeover() && feishu.showFlow"><span>业务沉淀与知识匹配</span><i>→</i><span>飞书品类草稿箱</span><i>→</i><span>人工审核</span><i>→</i><span>中台发布到正式库</span><i>→</i><span>回流、ID 回填与检索更新</span></div>
+    <div class="cards uk-summary"><div class="card"><div class="lb">正式知识总量</div><div class="vl bl">{{feishu.summary?feishu.summary.formal_total:'—'}}</div></div><div class="card"><div class="lb">生效中</div><div class="vl gn">{{feishu.summary?feishu.summary.active:'—'}}</div></div><button class="card uk-summary-link" @click="openFeishuDrafts"><div class="lb">飞书待审核草稿</div><div class="vl og">{{feishu.summary?feishu.summary.awaiting_review:'—'}}</div></button><button class="card uk-summary-link" @click="openFeishuRuns"><div class="lb">同步异常</div><div class="vl" style="color:#f53f3f">{{feishu.summary?feishu.summary.task_errors:'—'}}</div></button></div>
     <div class="import-task-panel" :class="importTaskPanelTone()" v-if="canAccessExcelTasks() && (importing || importUploadError || visibleImportTasks().length || showImportHistory)">
       <div class="import-task-head"><span>{{importTaskPanelTitle()}}</span><button class="btn bd bsm" @click="loadImportTasks">刷新</button></div>
       <div class="import-task-notice" v-if="importTaskNotice">{{importTaskNotice}}</div>
@@ -843,36 +851,29 @@
     </div>
     <div class="tw">
       <table class="knowledge-table">
-        <thead><tr><th v-if="can('knowledge:approve')" style="width:42px"><input class="review-checkbox" type="checkbox" :checked="allKnowledgeReviewSelected()" @change="toggleAllKnowledgeReviewSelection($event.target.checked)"></th><th style="width:130px">ID</th><th class="knowledge-title-col">标题</th><th style="width:110px">知识来源</th><th style="width:220px">状态</th><th style="width:210px">校验结果</th><th style="width:90px">创建人</th><th style="width:100px">最近变更人</th><th style="width:280px;text-align:right">操作</th></tr></thead>
+        <thead><tr><th style="width:78px">ID</th><th class="knowledge-title-col">标题</th><th style="width:80px">知识来源</th><th style="width:65px">状态</th><th style="width:100px">适用范围</th><th style="width:110px">同步状态</th><th style="width:90px">最近变更</th><th style="width:135px;text-align:right">操作</th></tr></thead>
         <tbody>
           <tr v-for="r in list" :key="r.id">
-            <td v-if="can('knowledge:approve')"><input class="review-checkbox" type="checkbox" :disabled="!knowledgeReviewSelectable(r)" :checked="isKnowledgeReviewSelected(r.id)" @change="toggleKnowledgeReviewSelection(r.id)"></td>
             <td style="font-family:monospace;color:#86909c">{{r.id}}</td>
-            <td class="knowledge-title-col" style="font-weight:500">{{r.title}}</td>
+            <td class="knowledge-title-col" style="font-weight:500"><button class="uk-click" @click="openView(r)">{{r.title}}</button><div class="uk-source-hint">{{categoryLabel(r.category_id)}}<span v-if="r.feishu"> · 来源版本 {{r.feishu.source_version || '按内容变化'}}</span></div></td>
             <td><span class="tg tg-l">{{knowledgeOriginLabel(r.knowledge_origin)}}</span></td>
-            <td><div class="status-cell"><span class="tg" :class="{'tg-d':r.status==='draft','tg-r':r.status==='review','tg-p':r.status==='published','tg-x':r.status==='deprecated'}">{{sl(r.status)}}</span><span class="tg tg-r" v-if="r.status==='review' && r.deduplication_metadata && r.deduplication_metadata.action==='review_duplicate'" title="检测到语义相近的已有知识，请在审核时确认是否合并">疑似重复 {{dedupMatchIds(r)}}</span></div></td>
-            <td class="import-validation-cell">
-              <div class="review-issue-cell" v-if="r.status==='review' && reviewIssueDetail(r)">
-                <span class="tg" :class="reviewIssueTone(r)">{{reviewIssueLabel(r)}}</span>
-                <div class="import-validation-summary" :class="{expanded:isReviewIssueExpanded(r)}" :title="reviewIssueDetail(r)">{{reviewIssueSummary(r)}}</div>
-                <button type="button" class="review-issue-toggle" @click.stop="toggleReviewIssue(r)">{{isReviewIssueExpanded(r)?'收起原因':'查看原因'}}</button>
-              </div>
-              <span v-else style="color:#c9cdd4">-</span>
-            </td>
-            <td style="color:#86909c">{{r.created_by}}</td>
-            <td style="color:#86909c">{{r.status==='published' ? (r.updated_by || r.created_by) : '-'}}</td>
+            <td><span class="tg" :class="r.status==='published'?'tg-p':'tg-x'">{{r.status==='published'?'生效中':r.status==='deprecated'?'已失效':sl(r.status)}}</span></td>
+            <td>{{unifiedScopeLabel(r)}}</td>
+            <td><span class="tg" :class="unifiedSyncState(r)==='已同步'?'tg-p':unifiedSyncState(r)==='索引失败'?'tg-x':'tg-d'">{{unifiedSyncState(r)}}</span></td>
+            <td style="color:#86909c">{{formatDate(r.updated_at)}}<div class="uk-source-hint">{{r.feishu?'飞书维护':r.updated_by || r.created_by}}</div></td>
             <td style="text-align:right">
               <button class="btn bd bsm" v-if="can('knowledge:view')" @click="openView(r)">查看</button>
+              <button class="btn bp bsm" v-if="unifiedIsManaged(r)" @click="feishuMaintainItem(r,'knowledge')">在飞书维护 ↗</button>
               <button class="btn bd bsm" v-if="canEditKnowledge(r)" @click="openEdit(r)">编辑</button>
               <button class="btn bd bsm" v-if="r.status==='published' || r.status==='deprecated'" @click="openChangeLogs(r)">变更日志</button>
-              <button class="btn bw bsm" v-if="can('knowledge:submit') && r.status==='draft'" @click="act(r,'submit-review')">提交发布审核</button>
-              <button class="btn bs bsm" v-if="can('knowledge:approve') && r.status==='review'" @click="openReviewDesk(r)">快速审核</button>
-              <button class="btn bd bsm" v-if="can('knowledge:approve') && r.status==='review'" @click="openReview(r)">完整审核</button>
-              <button class="btn bs bsm" v-if="can('knowledge:deprecate') && r.knowledge_origin!=='model_configuration' && r.status==='deprecated'" @click="act(r,'restore')">重新启用</button>
-              <button class="btn br bsm" v-if="can('knowledge:deprecate') && r.knowledge_origin!=='model_configuration' && r.status!=='deprecated'" @click="act(r,'deprecate')">废弃</button>
+              <button class="btn bw bsm" v-if="!unifiedIsManaged(r) && can('knowledge:submit') && r.status==='draft'" @click="act(r,'submit-review')">提交发布审核</button>
+              <button class="btn bs bsm" v-if="!unifiedIsManaged(r) && can('knowledge:approve') && r.status==='review'" @click="openReviewDesk(r)">快速审核</button>
+              <button class="btn bd bsm" v-if="!unifiedIsManaged(r) && can('knowledge:approve') && r.status==='review'" @click="openReview(r)">完整审核</button>
+              <button class="btn bs bsm" v-if="!unifiedIsManaged(r) && can('knowledge:deprecate') && r.knowledge_origin!=='model_configuration' && r.status==='deprecated'" @click="act(r,'restore')">重新启用</button>
+              <button class="btn br bsm" v-if="!unifiedIsManaged(r) && can('knowledge:deprecate') && r.knowledge_origin!=='model_configuration' && r.status!=='deprecated'" @click="act(r,'deprecate')">废弃</button>
             </td>
           </tr>
-          <tr v-if="!list.length"><td :colspan="can('knowledge:approve') ? 9 : 8" style="text-align:center;padding:40px;color:#c9cdd4">暂无数据</td></tr>
+          <tr v-if="!list.length"><td colspan="8" style="text-align:center;padding:40px;color:#c9cdd4">暂无符合条件的正式知识</td></tr>
         </tbody>
       </table>
     </div>
@@ -891,7 +892,7 @@
         <label class="knowledge-pagination-jump">跳至 <input v-model="knowledgePagination.jumpPage" class="inp knowledge-pagination-jump-input" type="number" inputmode="numeric" min="1" :max="knowledgeTotalPages()" step="1" aria-label="跳转页码" @keyup.enter="jumpKnowledgePage"> 页</label>
         <button class="btn bd bsm knowledge-pagination-jump-btn" type="button" @click="jumpKnowledgePage">跳转</button>
       </div>
-      <div class="knowledge-review-batch-actions" v-if="can('knowledge:approve')">
+      <div class="knowledge-review-batch-actions" v-if="can('knowledge:approve') && f.status==='review'">
         <span class="review-selected-note">待审核已选 <b>{{knowledgeReviewSelection.length}}</b> 条</span>
         <button class="btn bd" @click="selectAllPendingKnowledge" :disabled="batchApproving">全选所有待审核</button>
         <button class="btn bp" @click="batchApproveSelectedKnowledge" :disabled="batchApproving||!knowledgeReviewSelection.length">{{batchApproving?'审核中...':'一键审核通过'}}</button>
@@ -1045,6 +1046,93 @@
     </div>
     <div class="bar"><span class="hint">第 {{candidateReviewPageStart()}}-{{candidateReviewPageEnd()}} 条 / 共 {{candidateReviews.total}} 条</span><button class="btn bd bsm" @click="changeCandidateReviewPage(candidateReviews.page-1)" :disabled="candidateReviews.page<=1">上一页</button><span class="hint">第 {{candidateReviews.page}} / {{candidateReviewPageCount()}} 页</span><button class="btn bd bsm" @click="changeCandidateReviewPage(candidateReviews.page+1)" :disabled="candidateReviews.page>=candidateReviewPageCount()">下一页</button><select class="inp" v-model.number="candidateReviews.pageSize" @change="changeCandidateReviewPageSize"><option :value="20">20 条/页</option><option :value="50">50 条/页</option><option :value="100">100 条/页</option></select></div>
   </div>
+  <div class="mn" v-if="view==='feishuDrafts'">
+    <section class="overview"><div><h2>草稿跟踪</h2><p>保留候选生成依据与差异，人工复核统一在飞书完成，中台不再重复审批。</p></div><button class="btn bp" @click="feishuOpenDraftBox" :disabled="!feishuSource()">前往飞书草稿箱 ↗</button></section>
+    <div class="uk-notice"><b>飞书统一维护</b><span>内容修改与人工审核在飞书完成，中台自动沉淀、同步和检索。</span><span v-if="feishu.mock" class="tg tg-r">本地模拟模式</span></div>
+    <div class="cards uk-summary"><div class="card"><div class="lb">沉淀草稿总量</div><div class="vl bl">{{feishu.draftSummary?feishu.draftSummary.draft_total:'—'}}</div></div><div class="card"><div class="lb">待飞书审核</div><div class="vl og">{{feishu.draftSummary?feishu.draftSummary.awaiting_review:'—'}}</div></div><div class="card"><div class="lb">审核后待发布 / 同步</div><div class="vl bl">{{feishu.draftSummary?feishu.draftSummary.post_review:'—'}}</div></div><div class="card"><div class="lb">投递失败</div><div class="vl" style="color:#f53f3f">{{feishu.draftSummary?feishu.draftSummary.delivery_failed:'—'}}</div></div></div>
+    <div class="bar">
+      <span class="tt">筛选草稿</span>
+      <select class="inp" v-model="feishu.sourceId" @change="feishu.draftPage=1;loadFeishuDrafts()" style="width:220px">
+        <option v-for="source in feishu.sources" :key="source.id" :value="source.id">{{source.name}}（{{source.product_name}}）</option>
+      </select>
+      <input class="inp" v-model="feishu.draftQuery" placeholder="搜索草稿标题、ID 或差异" @keyup.enter="feishu.draftPage=1;loadFeishuDrafts()" style="width:220px"><select class="inp" v-model="feishu.draftStatus" @change="feishu.draftPage=1;loadFeishuDrafts()"><option value="">全部阶段</option><option value="pending_delivery">待投递</option><option value="awaiting_review">待飞书审核</option><option value="rejected">已退回</option><option value="approved_pending_publish">已审核待发布</option><option value="published_pending_sync">已发布待回流</option><option value="synced">同步完成</option><option value="publish_failed">发布失败</option><option value="delivery_failed">投递失败</option><option value="blocked">身份 / 审核异常</option></select><button class="btn bd" @click="loadFeishuDrafts">搜索 / 刷新</button><button class="btn bd" v-if="can('account:manage')" @click="pollFeishuNow">读取审核状态</button>
+      <span class="hint" v-if="feishu.loading">加载中…</span>
+    </div>
+    <div class="hint" style="color:#c83827" v-if="feishu.error">{{feishu.error}}</div>
+    <div class="tw" style="margin-top:10px">
+      <table class="review-table">
+        <thead><tr><th>草稿 / 标题</th><th style="width:70px">品类</th><th style="width:80px">变更类型</th><th style="width:130px">关联正式知识</th><th style="width:130px">处理阶段</th><th style="width:150px">生成时间</th><th style="width:210px;text-align:right">操作</th></tr></thead>
+        <tbody>
+          <tr v-for="item in feishu.drafts" :key="item.id">
+            <td><div class="review-title"><button class="uk-click" @click="openFeishuDetail('draft',item)">{{feishuDraftTitle(item)}}</button><small>{{item.id}}</small></div></td>
+            <td>{{feishuProduct(item)}}</td>
+            <td><span class="tg tg-d">{{feishuChangeTypeLabel(item.change_type)}}</span></td>
+            <td>{{item.target_knowledge_id || (item.status==='synced'?'已回流，ID 见同步记录':'入库后分配 ID')}}</td>
+            <td><span class="tg" :class="feishuStatusTone(item.status)">{{feishuStatusLabel(item.status)}}</span></td>
+            <td>{{formatDate(item.created_at)}}</td>
+            <td style="text-align:right"><button class="btn bd bsm" @click="openFeishuDetail('draft',item)">详情与差异</button><button class="btn bd bsm" @click="feishuMaintainItem(item,'draft')">飞书草稿 ↗</button>
+              <button class="btn bd bsm" type="button" v-if="item.status==='pending_delivery' || item.status==='delivery_failed' || item.status==='deliver_failed'" @click="deliverFeishuDraft(item.id)">投递重试</button>
+              <span class="hint" v-else-if="item.status==='synced'">已完成</span>
+              <span class="hint" v-else>等待飞书</span>
+            </td>
+          </tr>
+          <tr v-if="!feishu.drafts.length"><td colspan="7" class="review-empty">{{feishu.loading?'正在加载草稿…':'当前阶段没有草稿；业务沉淀或飞书人工新建的草稿将在登记后出现在这里'}}</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="uk-pager"><span>共 {{feishu.draftTotal}} 条 · 第 {{feishu.draftPage}} 页</span><button class="btn bd bsm" :disabled="feishu.draftPage<=1" @click="changeFeishuDraftPage(-1)">上一页</button><button class="btn bd bsm" :disabled="feishu.draftPage*20>=feishu.draftTotal" @click="changeFeishuDraftPage(1)">下一页</button></div>
+    <section class="uk-auto-table" v-if="feishu.candidateTotal"><h3>自动匹配与质量检查跟踪</h3><div class="tw"><table class="review-table"><thead><tr><th>候选知识</th><th>自动处理状态</th><th>匹配依据 / 待处理原因</th><th>操作</th></tr></thead><tbody><tr v-for="c in feishu.candidates" :key="c.id"><td>{{c.title}}</td><td>{{feishuStatusLabel(c.tracking.status)}}</td><td style="white-space:normal">{{(c.tracking.decision || {}).reason || (c.tracking.blocking_reasons || []).join('；') || c.error || '等待后台任务'}}</td><td><button class="btn bd bsm" v-if="can('knowledge:submit')" @click="retryFeishuCandidate(c)">重新自动检查</button></td></tr></tbody></table></div><div class="uk-pager"><span>共 {{feishu.candidateTotal}} 条 · 第 {{feishu.candidatePage}} 页</span><button class="btn bd bsm" :disabled="feishu.candidatePage<=1" @click="changeUnifiedPage('candidate',-1)">上一页</button><button class="btn bd bsm" :disabled="feishu.candidatePage*20>=feishu.candidateTotal" @click="changeUnifiedPage('candidate',1)">下一页</button></div></section>
+  </div>
+
+  <div class="mn" v-if="view==='feishuRuns'">
+    <div class="bar">
+      <span class="tt">同步记录</span>
+      <select class="inp" v-model="feishu.sourceId" @change="selectUnifiedRunSource" style="width:220px">
+        <option v-for="source in feishu.sources" :key="source.id" :value="source.id">{{source.name}}（{{source.product_name}}）</option>
+      </select>
+      <button class="btn bd" @click="loadFeishuRuns">刷新</button>
+      <button class="btn bd" v-if="can('account:manage')" @click="syncFeishuNow(true)" :disabled="feishu.loading || !feishuSource()">dry-run 同步</button>
+      <button class="btn bp" v-if="can('account:manage')" @click="syncFeishuNow(false)" :disabled="feishu.loading || !feishuSource()">重新同步正式库</button>
+      <span class="hint" v-if="feishu.loading">处理中…</span>
+    </div>
+    <div class="hint" style="color:#c83827" v-if="feishu.error">{{feishu.error}}</div>
+    <div class="hint" v-if="feishu.lastResult" style="margin-top:6px">最近一次：{{JSON.stringify(feishu.lastResult)}}</div>
+    <div class="tw" style="margin-top:10px">
+      <table class="review-table">
+        <thead><tr><th style="width:150px">开始时间</th><th style="width:120px">触发/模式</th><th style="width:90px">状态</th><th>计数</th><th>错误摘要</th></tr></thead>
+        <tbody>
+          <tr v-for="run in feishu.runs" :key="run.id">
+            <td>{{formatDate(run.started_at)}}</td>
+            <td>{{run.trigger}} / {{run.mode}}</td>
+            <td><span class="tg" :class="run.status==='success'?'tg-l':(run.status==='partial'?'tg-d':'tg-x')">{{feishuStatusLabel(run.status)}}</span></td>
+            <td>{{JSON.stringify(run.counts || {})}}</td>
+            <td style="white-space:normal;word-break:break-all">{{run.error_summary || '-'}}</td>
+          </tr>
+          <tr v-if="!feishu.runs.length"><td colspan="5" class="review-empty">暂无同步运行记录</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="uk-pager"><span>共 {{feishu.runTotal}} 次运行 · 第 {{feishu.runPage}} 页</span><button class="btn bd bsm" :disabled="feishu.runPage<=1" @click="changeUnifiedPage('run',-1)">上一页</button><button class="btn bd bsm" :disabled="feishu.runPage*20>=feishu.runTotal" @click="changeUnifiedPage('run',1)">下一页</button></div>
+    <div class="uk-runs-grid">
+      <div>
+        <div class="bar"><span class="tt" style="font-size:14px">知识关联键映射</span><span class="hint">共 {{feishu.linkTotal}} 条</span></div>
+        <div class="tw"><table class="review-table"><thead><tr><th>知识关联键</th><th>中台知识ID</th><th>百晓生ID</th><th>状态</th></tr></thead><tbody><tr v-for="link in feishu.links" :key="link.id"><td style="word-break:break-all">{{link.correlation_key}}</td><td>{{link.knowledge_id || '-'}}</td><td>{{link.baixiaosheng_knowledge_id || '-'}}</td><td>{{feishuStatusLabel(link.status)}}</td></tr><tr v-if="!feishu.links.length"><td colspan="4" class="review-empty">暂无关联记录</td></tr></tbody></table></div>
+        <div class="uk-pager"><span>第 {{feishu.linkPage}} 页</span><button class="btn bd bsm" :disabled="feishu.linkPage<=1" @click="changeUnifiedPage('link',-1)">上一页</button><button class="btn bd bsm" :disabled="feishu.linkPage*20>=feishu.linkTotal" @click="changeUnifiedPage('link',1)">下一页</button></div>
+      </div>
+      <div>
+        <div class="bar"><span class="tt" style="font-size:14px">持久任务</span><span class="hint">共 {{feishu.taskTotal}} 条</span><select class="inp" aria-label="任务执行状态" v-model="feishu.taskStatus" @change="feishu.taskPage=1;loadFeishuRuns()"><option value="">全部状态</option><option value="failed">执行失败</option><option value="retry">等待重试</option><option value="running">执行中</option><option value="queued">已排队</option><option value="success">执行成功</option></select></div>
+        <div class="tw"><table class="review-table"><thead><tr><th>类型</th><th>状态</th><th>尝试</th><th>错误</th></tr></thead><tbody><tr v-for="task in feishu.tasks" :key="task.id"><td><button class="uk-click" @click="openFeishuDetail('task',task)">{{feishuTaskLabel(task.task_type)}}</button></td><td>{{feishuStatusLabel(task.status)}}</td><td>{{task.attempt_count}}</td><td style="word-break:break-all">{{task.last_error || '-'}}<button class="btn bd bsm" v-if="can('account:manage') && ['failed','retry'].includes(task.status)" @click="retryFeishuTask(task)">重试</button></td></tr><tr v-if="!feishu.tasks.length"><td colspan="4" class="review-empty">暂无任务</td></tr></tbody></table></div>
+        <div class="uk-pager"><span>第 {{feishu.taskPage}} 页</span><button class="btn bd bsm" :disabled="feishu.taskPage<=1" @click="changeUnifiedPage('task',-1)">上一页</button><button class="btn bd bsm" :disabled="feishu.taskPage*20>=feishu.taskTotal" @click="changeUnifiedPage('task',1)">下一页</button></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="mn" v-if="view==='feishuAccess' && can('account:manage')">
+    <div class="bar"><span class="tt">统一知识库接入配置</span><button class="btn bd" @click="openKnowledge()">返回知识库</button><a class="btn bd" href="/feishu-knowledge" target="_blank" rel="noopener">高级诊断</a></div>
+    <div class="uk-error" v-if="feishu.error">{{feishu.error}}</div>
+    <unified-source-settings :state="feishu" @select-source="selectFeishuSource" @new-source="newFeishuSource" @save-source="saveFeishuSource" @verify="verifyFeishuSource" @discover="discoverFeishu" @save-schedule="saveFeishuSchedule" @baseline="previewFeishuBaseline" @confirm-baseline="confirmFeishuBaseline" @download-baseline="downloadFeishuBaseline" @transfer-pending="transferFeishuPending"></unified-source-settings>
+  </div>
+  <unified-knowledge-detail v-if="feishu.detail" :detail="feishu.detail" :draft-fields="feishu.draftFields" :formal-fields="feishu.formalFields" @close="feishu.detail=null" @maintain="feishuMaintainItem(feishu.detail.item,feishu.detail.type)" @retry="retryFeishuTask"></unified-knowledge-detail>
   <div class="mn" v-if="view==='automationMonitor' && can('knowledge:submit')">
     <section class="overview"><div><h2>自动化流程监管</h2><p>查看自动化队列、异常反馈和 CZ 候选同步；所有知识仍需人工复核和终审。</p></div><div class="overview-status">最近更新：<b>{{answerHubMonitor.updatedAt}}</b></div></section>
 <div class="automation-control-card">
@@ -2584,6 +2672,7 @@
   </div>
   <script src="lib/vue.global.prod.js"></script>
   <script src="lib/kb-runtime.js"></script>
+<script src="/assets/unified-knowledge.js?v=20261208"></script>
 <script>
 var API=window.KB_RUNTIME.apiBase;
 var BASE=window.KB_RUNTIME.baseUrl;
@@ -2592,12 +2681,24 @@ var workOrderChatWindow = null;
 var workOrderChatPendingWindow = null;
 var workOrderChatTarget = 'knowledge-kb-workorder-chat';
 
-Vue.createApp({
+Vue.createApp(window.KBUnifiedKnowledge.configure({
   data: function() {
     return {
       ready: false,
       knowledgeMenuOpen: localStorage.getItem('kb_knowledge_menu_open') !== '0',
       view: 'overview',
+      feishu: {
+        loading: false,
+        error: '',
+        mock: false,
+        lastResult: null,
+        sources: [],
+        sourceId: '',
+        drafts: [],
+        runs: [],
+        links: [],
+        tasks: []
+      },
       token: localStorage.getItem('kb_token') || '',
       currentUser: {},
       users: [],
@@ -2959,6 +3060,9 @@ Vue.createApp({
       return {
         overview:'运营总览',
         knowledge:'知识库管理',
+        feishuAccess:'飞书知识库接入',
+        feishuDrafts:'草稿跟踪',
+        feishuRuns:'同步记录',
         candidateReviews:'候选价值复核',
         automationMonitor:'运行监管',
         confidenceTraining:'标注质量评测',
@@ -2972,7 +3076,10 @@ Vue.createApp({
     viewSubtitle: function() {
       return {
         overview:'知识运营工作台',
-        knowledge:'知识内容维护与审核',
+        knowledge:'飞书统一维护 · 正式知识同步与检索',
+        feishuDrafts:'自动沉淀与匹配跟踪 · 人工复核统一在飞书完成',
+        feishuRuns:'知识入库、ID 回填与索引更新分别跟踪',
+        feishuAccess:'品类来源绑定、存量接管与自动同步计划',
         candidateReviews:'候选价值判断与批量送审',
         automationMonitor:'自动化队列、异常反馈与运行日志',
         confidenceTraining:'标注质量评测、Prompt 优化与影子对比',
@@ -4311,7 +4418,141 @@ Vue.createApp({
         this.f.status = status;
         this.resetKnowledgePagination();
       }
+      if (!this.feishu.sources.length) this.loadFeishuSources();
       this.load();
+    },
+    openFeishuDrafts: function() {
+      var self = this;
+      this.view = 'feishuDrafts';
+      this.loadFeishuSources().then(function() { return self.loadFeishuDrafts(); });
+    },
+    openFeishuRuns: function() {
+      var self = this;
+      this.view = 'feishuRuns';
+      this.loadFeishuSources().then(function() { return self.loadFeishuRuns(); });
+    },
+    feishuSource: function() {
+      var sourceId = this.feishu.sourceId;
+      var sources = this.feishu.sources || [];
+      for (var i = 0; i < sources.length; i++) {
+        if (sources[i].id === sourceId) return sources[i];
+      }
+      return sources.length ? sources[0] : null;
+    },
+    loadFeishuSources: function() {
+      var self = this;
+      self.feishu.loading = true;
+      return fetch(API + '/feishu-knowledge/sources', {headers:self.authHeaders()})
+        .then(function(r) {
+          if (!r.ok) throw new Error('加载飞书来源失败');
+          return r.json();
+        })
+        .then(function(data) {
+          self.feishu.sources = data.items || [];
+          self.feishu.mock = !!data.mock_enabled;
+          if (!self.feishu.sourceId && self.feishu.sources.length) {
+            self.feishu.sourceId = self.feishu.sources[0].id;
+          }
+          self.feishu.error = '';
+        })
+        .catch(function(e) { self.feishu.error = e.message; })
+        .finally(function() { self.feishu.loading = false; });
+    },
+    loadFeishuDrafts: function() {
+      var self = this;
+      self.feishu.loading = true;
+      return fetch(API + '/feishu-knowledge/drafts', {headers:self.authHeaders()})
+        .then(function(r) {
+          if (!r.ok) throw new Error('加载草稿失败');
+          return r.json();
+        })
+        .then(function(data) {
+          var sourceId = self.feishu.sourceId;
+          self.feishu.drafts = (data.items || []).filter(function(item) {
+            return !sourceId || item.source_id === sourceId;
+          });
+          self.feishu.error = '';
+        })
+        .catch(function(e) { self.feishu.error = e.message; })
+        .finally(function() { self.feishu.loading = false; });
+    },
+    loadFeishuRuns: function() {
+      var self = this;
+      var source = self.feishuSource();
+      if (!source) { self.feishu.error = '还没有飞书来源配置'; return Promise.resolve(); }
+      self.feishu.loading = true;
+      return Promise.all([
+        fetch(API + '/feishu-knowledge/sources/' + encodeURIComponent(source.id) + '/runs', {headers:self.authHeaders()}).then(function(r) { return r.ok ? r.json() : {items:[]}; }),
+        fetch(API + '/feishu-knowledge/sources/' + encodeURIComponent(source.id) + '/tasks', {headers:self.authHeaders()}).then(function(r) { return r.ok ? r.json() : {items:[]}; }),
+        fetch(API + '/feishu-knowledge/links?source_id=' + encodeURIComponent(source.id), {headers:self.authHeaders()}).then(function(r) { return r.ok ? r.json() : {items:[]}; })
+      ]).then(function(res) {
+        self.feishu.runs = res[0].items || [];
+        self.feishu.tasks = res[1].items || [];
+        self.feishu.links = res[2].items || [];
+        self.feishu.error = '';
+      }).catch(function(e) { self.feishu.error = e.message; })
+        .finally(function() { self.feishu.loading = false; });
+    },
+    syncFeishuNow: function(dryRun) {
+      var self = this;
+      var source = self.feishuSource();
+      if (!source) { self.feishu.error = '还没有飞书来源配置'; return; }
+      self.feishu.loading = true;
+      fetch(API + '/feishu-knowledge/sources/' + encodeURIComponent(source.id) + '/sync?dry_run=' + (dryRun ? 'true' : 'false'), {
+        method: 'POST', headers: self.authHeaders()
+      }).then(function(r) {
+        return r.json().catch(function() { return {}; }).then(function(data) {
+          if (!r.ok) throw new Error((data.detail && (data.detail.message || data.detail)) || '同步失败');
+          return data;
+        });
+      }).then(function(data) {
+        self.feishu.error = '';
+        self.feishu.lastResult = data;
+        return self.loadFeishuRuns();
+      }).catch(function(e) { self.feishu.error = e.message; })
+        .finally(function() { self.feishu.loading = false; });
+    },
+    deliverFeishuDraft: function(draftId) {
+      var self = this;
+      fetch(API + '/feishu-knowledge/drafts/' + encodeURIComponent(draftId) + '/deliver', {
+        method: 'POST', headers: self.authHeaders()
+      }).then(function(r) {
+        return r.json().catch(function() { return {}; }).then(function(data) {
+          if (!r.ok) throw new Error((data.detail && (data.detail.message || data.detail)) || '投递失败');
+          return data;
+        });
+      }).then(function() { return self.loadFeishuDrafts(); })
+        .catch(function(e) { self.feishu.error = e.message; });
+    },
+    feishuOpenDraftBox: function() {
+      var source = this.feishuSource();
+      if (source && source.draft_url) window.open(source.draft_url, '_blank', 'noopener');
+    },
+    feishuChangeTypeLabel: function(value) {
+      return {
+        create: '新增', update: '修改', merge: '融合', deprecate: '停用', restore: '恢复',
+        '新增': '新增', '修改': '修改', '融合': '融合', '停用': '停用', '恢复': '恢复'
+      }[value] || value || '-';
+    },
+    feishuDraftTitle: function(item) {
+      return (item && item.fields && item.fields['主标题']) || item.title || '(无标题)';
+    },
+    feishuDraftReviewNote: function(item) {
+      return (item && item.fields && item.fields['审核意见']) || item.note || '';
+    },
+    feishuStatusTone: function(status) {
+      if (!status) return '';
+      if (/synced|published/.test(status)) return 'tg-l';
+      if (/failed|blocked|conflict/.test(status)) return 'tg-x';
+      return 'tg-d';
+    },
+    feishuStatusLabel: function(status) {
+      return {
+        pending_delivery: '待投递', delivery_failed: '投递失败', awaiting_review: '待飞书审核',
+        approved: '已审核待发布', published: '已发布待同步', synced: '同步完成',
+        publish_failed: '发布失败', blocked_after_review: '审核后内容变化', rejected: '已驳回',
+        superseded: '已撤回'
+      }[status] || status || '-';
     },
     openChangeLogs: function(item) {
       this.view = 'changeLogs';
@@ -4898,7 +5139,7 @@ Vue.createApp({
       localStorage.setItem('kb_knowledge_menu_open', this.knowledgeMenuOpen ? '1' : '0');
     },
     isKnowledgeFlowView: function() {
-      return ['candidateReviews','automationMonitor','confidenceTraining','highFrequency'].indexOf(this.view) !== -1;
+      return ['candidateReviews','feishuDrafts','feishuRuns','feishuAccess','automationMonitor','confidenceTraining','highFrequency'].indexOf(this.view) !== -1;
     },
     openConfidenceTraining: function() {
       if (!this.can('knowledge:submit')) return;
@@ -10413,7 +10654,7 @@ Vue.createApp({
         }
       });
   }
-}).mount('#app');
+})).mount('#app');
 </script>
 </body>
 </html>

@@ -1,0 +1,260 @@
+"""从现有 HTTP 入口验证统一流程，模型与 Embedding 明确使用测试桩。"""
+
+import unittest
+from unittest.mock import patch
+
+from app.core.integration_auth import require_integration_key
+from app.main import app
+from app.models.feishu_knowledge import FeishuKnowledgeDraft, FeishuKnowledgeSource, FeishuSyncTask
+from app.models.integration import IntegrationIngestion
+from app.models.knowledge import Knowledge, KnowledgeStatus
+from app.services.feishu_mock import get_mock_client
+from backend.tests import test_feishu_flow_e2e as flow
+
+
+class FeishuRouteTests(unittest.TestCase):
+    def setUp(self):
+        self.fixture = flow.FeishuFullFlowTests()
+        self.fixture.setUp()
+        self.client, self.db = self.fixture.client, self.fixture.db
+        app.dependency_overrides[require_integration_key] = lambda: None
+        result = self.client.put("/api/v1/feishu-knowledge/sources/new", json=flow.SOURCE_BODY)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.source_id = result.json()["id"]
+        self.source = self.db.get(FeishuKnowledgeSource, self.source_id)
+        self.client.post("/api/v1/feishu-knowledge/mock:seed")
+        self.client.post(f"/api/v1/feishu-knowledge/sources/{self.source_id}/sync")
+        self.fixture.drain()
+        result = self.client.post(f"/api/v1/feishu-knowledge/sources/{self.source_id}/verify")
+        self.assertEqual(result.status_code, 200, result.text)
+
+    def tearDown(self):
+        self.fixture.tearDown()
+
+    def test_source_fields_include_technical_columns_separately(self):
+        response = self.client.get("/api/v1/feishu-knowledge/sources")
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data.get("formal_tech_fields"), ["知识关联键"])
+        self.assertEqual(data.get("draft_tech_fields"), ["知识关联键", "基准版本"])
+        self.assertEqual(len(data["formal_fields"]), 16)
+        self.assertEqual(len(data["draft_fields"]), 19)
+        self.assertNotIn("知识关联键", data["formal_fields"])
+        self.assertNotIn("基准版本", data["draft_fields"])
+
+    def test_verify_formal_sheet_without_category_uses_source_without_writes(self):
+        fake = get_mock_client()
+        token, sheet, _ = fake.resolve_wiki_sheet(flow.FORMAL_URL, "标准内容")
+        rows = fake.books[(token, sheet)]
+        index = rows[0].index("适用类目")
+        for row in rows:
+            row.pop(index)
+        before = [list(row) for row in rows]
+        response = self.client.post(f"/api/v1/feishu-knowledge/sources/{self.source_id}/verify")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(response.json()["read_verified"])
+        self.assertFalse(response.json()["write_verified"])
+        self.assertEqual(fake.books[(token, sheet)], before)
+
+    def test_verify_both_category_sheets_without_category_columns(self):
+        fake = get_mock_client()
+        before = {}
+        for url, title in [(flow.FORMAL_URL, "标准内容"), (flow.DRAFT_URL, "Sheet1")]:
+            token, sheet, _ = fake.resolve_wiki_sheet(url, title)
+            rows = fake.books[(token, sheet)]
+            index = rows[0].index("适用类目")
+            for row in rows:
+                row.pop(index)
+            before[(token, sheet)] = [list(row) for row in rows]
+        response = self.client.post(f"/api/v1/feishu-knowledge/sources/{self.source_id}/verify")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(response.json()["read_verified"])
+        for key, values in before.items():
+            self.assertEqual(fake.books[key], values)
+
+    def test_replace_source_retains_old_binding_and_records(self):
+        endpoint = f"/api/v1/feishu-knowledge/sources/{self.source_id}"
+        replacement = {**flow.SOURCE_BODY, "name": "手机真实来源",
+                       "formal_url": "https://example.feishu.cn/wiki/formal"}
+        before = self.db.query(Knowledge).filter_by(feishu_source_id=self.source_id).count()
+        self.assertGreater(before, 0)
+        blocked = self.client.put(endpoint, json=replacement)
+        self.assertEqual(blocked.status_code, 409)
+        disabled = self.client.put(endpoint, json={**flow.SOURCE_BODY, "enabled": False, "publish_enabled": False})
+        self.assertEqual(disabled.status_code, 200, disabled.text)
+        created = self.client.put("/api/v1/feishu-knowledge/sources/new", json={**replacement, "publish_enabled": False})
+        self.assertEqual(created.status_code, 200, created.text)
+        self.assertNotEqual(created.json()["id"], self.source_id)
+        self.assertEqual(self.db.query(Knowledge).filter_by(feishu_source_id=self.source_id).count(), before)
+        self.db.refresh(self.source)
+        self.assertEqual(self.source.config["formal_url"], flow.FORMAL_URL)
+
+    def takeover(self):
+        endpoint = f"/api/v1/feishu-knowledge/sources/{self.source_id}/baseline"
+        preview = self.client.get(endpoint)
+        self.assertEqual(preview.status_code, 200, preview.text)
+        self.assertTrue(preview.json()["ready"], preview.text)
+        self.assertEqual(self.client.post(endpoint, json={"digest": preview.json()["digest"]}).status_code, 200)
+        self.fixture.drain()
+        result = self.client.put(
+            f"/api/v1/feishu-knowledge/sources/{self.source_id}",
+            json={**flow.SOURCE_BODY, "takeover_enabled": True},
+        )
+        self.assertEqual(result.status_code, 200, result.text)
+
+    def candidate(self):
+        return {
+            "event_id": "route-event", "idempotency_key": "route-request",
+            "source": {"system": "answer-hub-test", "conversation_id": "route-conversation"},
+            "processing": {"summary_version": "v1", "label_model": "test",
+                           "plugin_name": "test", "plugin_version": "v1"},
+            "selection": {"eligible": True, "confidence": 0.99},
+            "knowledge": {
+                "title": "HTTP 入口新业务知识", "content": "这是一个新业务条件对应的完整说明。",
+                "recommended_reply": "按该条件处理。", "evidence_excerpt": "来源答疑已经说明该业务条件。",
+                "knowledge_origin": "business_accumulation", "business_type": "self_operated",
+                "category_id": "cat-qc-standard", "applicable_categories": ["手机"],
+            },
+            "model_review": {
+                "knowledge_value": "worthy", "suggested_action": "submit_for_human_review",
+                "confidence": 0.99, "evidence_sufficiency": "sufficient", "error_type": "none",
+            },
+        }
+
+    def test_takeover_requires_complete_baseline_and_digest_rejects_changes(self):
+        endpoint = f"/api/v1/feishu-knowledge/sources/{self.source_id}"
+        response = self.client.put(endpoint, json={**flow.SOURCE_BODY, "takeover_enabled": True})
+        self.assertEqual(response.status_code, 409)
+        preview = self.client.get(endpoint + "/baseline").json()
+        self.source.config = {**self.source.config, "draft_sheet": "改过的工作表"}
+        self.db.commit()
+        response = self.client.post(endpoint + "/baseline", json={"digest": preview["digest"]})
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertEqual(self.db.query(FeishuSyncTask).filter_by(task_type="baseline").count(), 0)
+
+    def test_takeover_rechecks_new_effective_records_after_baseline_completed(self):
+        self.takeover()
+        endpoint = f"/api/v1/feishu-knowledge/sources/{self.source_id}"
+        self.assertEqual(self.client.put(endpoint, json=flow.SOURCE_BODY).status_code, 200)
+        late = Knowledge(
+            id="A-late", title="初始化完成后新增", content={"blocks": [{"type": "text", "value": "有效正文"}]},
+            category_id="cat-qc-standard", knowledge_origin="business_accumulation",
+            business_type="self_operated", applicable_categories=["手机"],
+            status=KnowledgeStatus.PUBLISHED, created_by="tester",
+        )
+        self.db.add(late)
+        self.db.commit()
+        response = self.client.put(endpoint, json={**flow.SOURCE_BODY, "takeover_enabled": True})
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertIn("重新预览", response.text)
+        self.db.refresh(self.source)
+        self.assertFalse(self.source.config["takeover_enabled"])
+        self.assertIsNone(self.db.get(Knowledge, late.id).feishu_source_id)
+
+    def test_takeover_rechecks_current_index_and_complete_pull(self):
+        self.takeover()
+        endpoint = f"/api/v1/feishu-knowledge/sources/{self.source_id}"
+        self.assertEqual(self.client.put(endpoint, json=flow.SOURCE_BODY).status_code, 200)
+        self.source.config = {**self.source.config, "last_pull_complete": False}
+        self.db.commit()
+        response = self.client.put(endpoint, json={**flow.SOURCE_BODY, "takeover_enabled": True})
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertIn("完整回流", response.text)
+        self.source.config = {**self.source.config, "last_pull_complete": True}
+        from app.models.knowledge import KnowledgeVectorTask
+        self.db.query(KnowledgeVectorTask).update({"status": "queued"})
+        self.db.commit()
+        response = self.client.put(endpoint, json={**flow.SOURCE_BODY, "takeover_enabled": True})
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertIn("索引", response.text)
+
+    def test_legacy_direct_ingestion_routes_to_feishu_once_without_local_review(self):
+        self.takeover()
+        before = self.db.query(Knowledge).count()
+        endpoint = "/api/v1/integration/knowledge-candidates:batch"
+        response = self.client.post(endpoint, json={"items": [self.candidate()]})
+        self.assertEqual(response.status_code, 202, response.text)
+        self.assertEqual(response.json()["results"][0]["error_code"], "FEISHU_ROUTED")
+        again = self.client.post(endpoint, json={"items": [self.candidate()]})
+        self.assertEqual(again.status_code, 202, again.text)
+        with patch("app.services.feishu_matching._compare", return_value={
+            "relation": "new", "matched_ids": [], "reason": "新增业务条件",
+        }):
+            self.fixture.drain()
+        self.assertEqual(self.db.query(Knowledge).count(), before)
+        self.assertEqual(self.db.query(Knowledge).filter_by(status=KnowledgeStatus.REVIEW).count(), 0)
+        self.assertEqual(self.db.query(FeishuKnowledgeDraft).count(), 1)
+        ingestion = self.db.query(IntegrationIngestion).one()
+        self.assertIsNone(ingestion.knowledge_id)
+        draft = self.db.query(FeishuKnowledgeDraft).one()
+        self.assertEqual(draft.status, "awaiting_review")
+        old = self.client.post("/api/v1/integration/candidate-reviews:batch-submit",
+                               json={"ingestion_ids": [ingestion.id]})
+        self.assertEqual(old.status_code, 200, old.text)
+        self.assertEqual(old.json()["results"][0]["error_code"], "FEISHU_ROUTED")
+        self.assertEqual(self.db.query(FeishuKnowledgeDraft).count(), 1)
+
+    def test_old_manual_candidate_cannot_bypass_takeover(self):
+        self.takeover()
+        result = self.client.post("/api/v1/knowledge/candidates", json={
+            k: v for k, v in self.candidate()["knowledge"].items()
+            if k not in {"recommended_reply", "evidence_excerpt"}
+        })
+        self.assertEqual(result.status_code, 409, result.text)
+        self.assertEqual(result.json()["detail"]["code"], "FEISHU_SCOPE_MANAGED")
+
+    def test_pending_transfer_keeps_id_and_has_only_feishu_approval(self):
+        item = Knowledge(id="A-pending", title="历史待审核知识",
+                         content={"blocks": [{"type": "text", "value": "原待审核正文"}]},
+                         category_id="cat-qc-standard", knowledge_origin="business_accumulation",
+                         business_type="self_operated", applicable_categories=["手机"],
+                         status=KnowledgeStatus.REVIEW, created_by="tester")
+        self.db.add(item)
+        self.db.commit()
+        endpoint = f"/api/v1/feishu-knowledge/sources/{self.source_id}/pending:transfer"
+        first = self.client.post(endpoint, json={"knowledge_ids": [item.id]})
+        self.assertEqual(first.status_code, 200, first.text)
+        second = self.client.post(endpoint, json={"knowledge_ids": [item.id]})
+        self.assertEqual(first.json()["draft_ids"], second.json()["draft_ids"])
+        self.fixture.drain()
+        draft_id = first.json()["draft_ids"][0]
+        self.assertEqual(self.db.get(Knowledge, item.id).status, KnowledgeStatus.REVIEW)
+        edit = self.client.post(f"/api/v1/knowledge/{item.id}/approve", json={})
+        self.assertEqual(edit.status_code, 409, edit.text)
+        before = self.db.query(Knowledge).count()
+        approved = self.client.post(f"/api/v1/feishu-knowledge/drafts/{draft_id}/mock-approve")
+        self.assertEqual(approved.status_code, 200, approved.text)
+        self.fixture.drain()
+        self.assertEqual(self.db.query(Knowledge).count(), before)
+        item = self.db.get(Knowledge, "A-pending")
+        self.assertEqual(item.status, KnowledgeStatus.PUBLISHED)
+        self.assertEqual(item.feishu_source_id, self.source_id)
+        self.assertNotIn("pending_transfer_draft_id", item.feishu_metadata)
+        self.assertEqual(self.db.get(FeishuKnowledgeDraft, draft_id).status, "synced")
+
+    def test_offline_snapshot_cannot_write(self):
+        response = self.client.post(
+            f"/api/v1/feishu-knowledge/sources/{self.source_id}/snapshot",
+            data={"confirmed_digest": "a" * 64},
+            files={"file": ("snapshot.xlsx", b"unused", "application/octet-stream")},
+        )
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertEqual(response.json()["detail"]["code"], "FEISHU_SNAPSHOT_READ_ONLY")
+
+    def test_takeover_routes_old_backlog_and_blocks_local_human_edits(self):
+        queued = self.client.post("/api/v1/integration/knowledge-review-candidates:batch",
+                                  json={"items": [self.candidate()]})
+        self.assertEqual(queued.status_code, 202, queued.text)
+        ingestion = self.db.query(IntegrationIngestion).one()
+        self.assertFalse(ingestion.status.startswith("feishu_"))
+        self.takeover()
+        self.db.refresh(ingestion)
+        self.assertEqual(ingestion.status, "feishu_matching")
+        result = self.client.patch(f"/api/v1/integration/candidate-reviews/{ingestion.id}",
+                                   json={"knowledge_value": "worthy"})
+        self.assertEqual(result.status_code, 409, result.text)
+        self.assertEqual(result.json()["detail"]["code"], "FEISHU_CANDIDATE_MANAGED")
+        batch = self.client.post("/api/v1/integration/candidate-reviews:batch-annotate",
+                                 json={"ingestion_ids": [ingestion.id], "knowledge_value": "worthy"})
+        self.assertEqual(batch.status_code, 200, batch.text)
+        self.assertEqual(batch.json()["results"][0]["error_code"], "FEISHU_CANDIDATE_MANAGED")

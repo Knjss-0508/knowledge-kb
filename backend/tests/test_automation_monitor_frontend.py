@@ -52,7 +52,7 @@ def test_start_does_not_enable_scheduling_and_stop_turns_it_off() -> None:
           function(match) {{ return match[1]; }}
         );
         const appSource = scripts.find(function(source) {{
-          return source.indexOf('Vue.createApp({{') !== -1;
+          return source.indexOf('Vue.createApp(') !== -1;
         }});
         let appOptions = null;
         const sandbox = {{
@@ -69,6 +69,7 @@ def test_start_does_not_enable_scheduling_and_stop_turns_it_off() -> None:
           clearTimeout: clearTimeout
         }};
         vm.createContext(sandbox);
+        vm.runInContext(fs.readFileSync(require('path').join(require('path').dirname({json.dumps(str(frontend_path))}), 'assets/unified-knowledge.js'), 'utf8'), sandbox);
         vm.runInContext(appSource, sandbox);
         const context = {{
           answerHubMonitor: {{
@@ -125,7 +126,7 @@ def test_cursor_plan_save_keeps_cursor_fields_in_request() -> None:
           function(match) {{ return match[1]; }}
         );
         const appSource = scripts.find(function(source) {{
-          return source.indexOf('Vue.createApp({{') !== -1;
+          return source.indexOf('Vue.createApp(') !== -1;
         }});
         let appOptions = null;
         const sandbox = {{
@@ -142,6 +143,7 @@ def test_cursor_plan_save_keeps_cursor_fields_in_request() -> None:
           clearTimeout: clearTimeout
         }};
         vm.createContext(sandbox);
+        vm.runInContext(fs.readFileSync(require('path').join(require('path').dirname({json.dumps(str(frontend_path))}), 'assets/unified-knowledge.js'), 'utf8'), sandbox);
         vm.runInContext(appSource, sandbox);
         let requestBody = null;
         const context = {{
@@ -227,7 +229,7 @@ _APP_LOADER = """
       function(match) {{ return match[1]; }}
     );
     const appSource = scripts.find(function(source) {{
-      return source.indexOf('Vue.createApp({{') !== -1;
+      return source.indexOf('Vue.createApp(') !== -1;
     }});
     let appOptions = null;
     const sandbox = {{
@@ -244,6 +246,7 @@ _APP_LOADER = """
       clearTimeout: clearTimeout
     }};
     vm.createContext(sandbox);
+    vm.runInContext(fs.readFileSync(require('path').join(require('path').dirname({frontend_path}), 'assets/unified-knowledge.js'), 'utf8'), sandbox);
     vm.runInContext(appSource, sandbox);
     function buildContext(overrides) {{
       const context = {{

@@ -30,6 +30,7 @@ from app.services.applicability import (
 )
 from app.services.embedding import embed_texts
 from app.services.embedding_runtime import get_active_runtime_values
+from app.services.knowledge_governance import answer_visible_clause
 
 
 _QueryEmbeddingKey = tuple[str, str, str, int, str, str]
@@ -1134,6 +1135,7 @@ def search_embeddings(
             Knowledge.applicable_models,
         ).filter(
             Knowledge.status == KnowledgeStatus.PUBLISHED,
+            answer_visible_clause(),
             Knowledge.knowledge_origin == knowledge_origin,
             Knowledge.business_type == business_type,
         )
@@ -1166,6 +1168,7 @@ def search_embeddings(
         )
         .filter(
             Knowledge.status == KnowledgeStatus.PUBLISHED,
+            answer_visible_clause(),
             Knowledge.knowledge_origin == knowledge_origin,
             Knowledge.business_type == business_type,
             KnowledgeSearchEmbedding.embedding_model == settings.EMBEDDING_MODEL,

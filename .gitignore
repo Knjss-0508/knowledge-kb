@@ -59,3 +59,12 @@ frontend/minimal.html
 .env.*
 *.env
 !*.example
+
+# 本地测试/虚拟环境（飞书同步开发）
+.venv/
+.tmp/
+pytest-of-*/
+
+
+# 本地后端运行日志
+backend/uvicorn-feishu*.log

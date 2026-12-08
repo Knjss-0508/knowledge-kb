@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from threading import Lock
 from typing import Any
 
@@ -22,6 +24,19 @@ _EMBEDDING_CLIENT_GUARD = Lock()
 _EMBEDDING_CLIENT: httpx.Client | None = None
 _EMBEDDING_CLIENT_BASE_URL: str | None = None
 _EMBEDDING_CLIENT_FACTORY: Any = None
+_EMBEDDING_REQUEST_TIMEOUT: ContextVar[float | None] = ContextVar(
+    "embedding_request_timeout", default=None,
+)
+
+
+@contextmanager
+def embedding_request_timeout(timeout_seconds: float) -> Iterator[None]:
+    """Give one background task more time without changing concurrent queries."""
+    token = _EMBEDDING_REQUEST_TIMEOUT.set(max(1.0, float(timeout_seconds)))
+    try:
+        yield
+    finally:
+        _EMBEDDING_REQUEST_TIMEOUT.reset(token)
 
 
 def _get_embedding_client() -> httpx.Client:
@@ -262,6 +277,8 @@ def embed_texts(
         raise ValueError("Embedding input must not be blank.")
 
     headers = _authorization_headers()
+    if timeout_seconds is None:
+        timeout_seconds = _EMBEDDING_REQUEST_TIMEOUT.get()
     timeout = httpx.Timeout(
         settings.EMBEDDING_TIMEOUT_SECONDS
         if timeout_seconds is None

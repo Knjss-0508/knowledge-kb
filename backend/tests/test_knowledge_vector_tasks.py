@@ -19,7 +19,7 @@ from app.models.knowledge import (
 )
 from app.routes import knowledge as knowledge_routes
 from app.schemas.knowledge import KnowledgeCreate, KnowledgeUpdate
-from app.services.embedding import EmbeddingServiceUnavailable
+from app.services.embedding import EmbeddingServiceUnavailable, close_embedding_client, embed_texts
 from app.services.knowledge_dedup import DedupDecision
 
 
@@ -304,6 +304,62 @@ class KnowledgeVectorTaskTests(unittest.TestCase):
 
         ensure_embedding.assert_called_once()
         ensure_search.assert_called_once()
+
+    def test_worker_allows_slow_background_embeddings_without_changing_search_timeout(self):
+        from unittest.mock import Mock
+        import httpx
+
+        with self.session_factory() as db:
+            item = self._item()
+            db.add(item)
+            db.flush()
+            db.add(KnowledgeVectorTask(
+                id="kvt-slow-embedding", knowledge_id=item.id,
+                content_hash=knowledge_routes._knowledge_vector_content_hash(item),
+                status="queued", next_attempt_at=datetime.utcnow(),
+            ))
+            db.commit()
+
+        timeouts = []
+        response = Mock()
+        response.json.return_value = {"data": [{"embedding": self._vector(0.1)}]}
+
+        def background_request(_url, **kwargs):
+            timeout = kwargs["timeout"].read
+            timeouts.append(timeout)
+            if timeout < settings.KNOWLEDGE_IMPORT_EMBEDDING_TIMEOUT_SECONDS:
+                raise httpx.ReadTimeout("批量索引需要超过即时检索的请求时限")
+            return response
+
+        def check_with_real_embedding(*args, **kwargs):
+            vector = embed_texts(["后台查重正文"])[0]
+            return DedupDecision(
+                action="create", content_hash="slow-background", embedding=vector,
+                title_embedding=vector, content_embedding=vector, matches=[],
+            )
+
+        close_embedding_client()
+        try:
+            with patch("app.services.embedding.httpx.Client") as client_class, patch(
+                "app.routes.knowledge.check_duplicate", side_effect=check_with_real_embedding,
+            ), patch(
+                "app.routes.knowledge.ensure_search_embeddings",
+                side_effect=lambda *args, **kwargs: embed_texts(["后台检索索引"]),
+            ):
+                client = client_class.return_value
+                client.post.side_effect = background_request
+                self.assertTrue(knowledge_routes.process_next_knowledge_vector_task(
+                    session_factory=self.session_factory,
+                ))
+                with self.session_factory() as db:
+                    self.assertEqual(db.get(KnowledgeVectorTask, "kvt-slow-embedding").status, "completed")
+                self.assertEqual(timeouts, [settings.KNOWLEDGE_IMPORT_EMBEDDING_TIMEOUT_SECONDS] * 2)
+                client.post.side_effect = None
+                client.post.return_value = response
+                embed_texts(["即时检索"])
+                self.assertEqual(client.post.call_args.kwargs["timeout"].read, settings.EMBEDDING_TIMEOUT_SECONDS)
+        finally:
+            close_embedding_client()
 
     def test_worker_is_quiet_before_vector_task_migration(self):
         engine = create_engine("sqlite+pysqlite:///:memory:")

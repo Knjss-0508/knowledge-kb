@@ -37,7 +37,7 @@ from app.models.knowledge import (
     KnowledgeEmbedding, KnowledgeSearchEmbedding, KnowledgeVectorTask,
 )
 from app.core.config import settings
-from app.services.embedding import EmbeddingServiceUnavailable, embed_texts
+from app.services.embedding import EmbeddingServiceUnavailable, embed_texts, embedding_request_timeout
 from app.services.applicability import (
     build_applicability_canonicalizer,
     scope_keys,
@@ -77,6 +77,13 @@ from app.services.model_configuration import (
     acquire_model_configuration_write_lock,
     parse_model_configuration_payload,
     sync_model_configurations,
+)
+from app.services.knowledge_governance import (
+    feishu_response,
+    is_feishu_managed,
+    require_local_knowledge,
+    answer_visible_clause,
+    require_local_scope,
 )
 from app.services.media_deletion import (
     delete_media_immediately_or_enqueue,
@@ -1487,6 +1494,7 @@ def process_knowledge_vector_task(
         # 仍把存在重复风险的新内容继续当作已发布知识提供给检索。
         if (
             item.status == KnowledgeStatus.PUBLISHED
+            and not is_feishu_managed(item)
             and decision.action in {"review_duplicate", "block_duplicate"}
         ):
             item.status = KnowledgeStatus.REVIEW
@@ -1614,11 +1622,12 @@ def process_next_knowledge_vector_task(
     finally:
         db.close()
 
-    process_knowledge_vector_task(
-        task_id,
-        claimed_attempt=claimed_attempt,
-        session_factory=session_factory,
-    )
+    with embedding_request_timeout(settings.KNOWLEDGE_IMPORT_EMBEDDING_TIMEOUT_SECONDS):
+        process_knowledge_vector_task(
+            task_id,
+            claimed_attempt=claimed_attempt,
+            session_factory=session_factory,
+        )
     return True
 
 
@@ -1831,6 +1840,7 @@ def _to_response(item: Knowledge) -> dict:
         "source_topic_key": item.source_topic_key,
         "source_record_id": item.source_record_id,
         "source_knowledge_key": item.source_knowledge_key,
+        "feishu": feishu_response(item),
         "import_review_metadata": _import_review_metadata(item),
         "deduplication_metadata": item.deduplication_metadata or {},
         "vector_status": _vector_status_for_response(item),
@@ -1869,6 +1879,10 @@ def _create_knowledge_item(
         )
         or body.business_type
     )
+    require_local_scope(db, {
+        "knowledge_origin": body.knowledge_origin, "business_type": body.business_type,
+        "applicable_categories": body.applicable_categories,
+    })
     _require_manual_applicable_category(
         source=source,
         category_id=body.category_id,
@@ -4208,6 +4222,7 @@ def list_knowledge(
         None,
         description="主标题、副标题、正文、关联标准项、场景标签或分类名称关键词搜索",
     ),
+    formal_only: bool = Query(False, description="仅正式知识（生效或失效），不包含本地草稿和待审核"),
     page: int = Query(1, ge=1, description="页码"),
     size: int = Query(20, ge=1, le=100, description="每页条数"),
     db: Session = Depends(get_db),
@@ -4226,6 +4241,10 @@ def list_knowledge(
         model_ids=model_ids,
         keyword=keyword,
     )
+    if formal_only:
+        q = q.filter(Knowledge.status.in_([KnowledgeStatus.PUBLISHED, KnowledgeStatus.DEPRECATED]))
+        if knowledge_origin is None:
+            q = q.filter(Knowledge.knowledge_origin.in_(["headquarters_standard", "business_accumulation"]))
     response.headers["X-Total-Count"] = str(q.count())
     items = q.order_by(Knowledge.created_at.desc()).offset((page - 1) * size).limit(size).all()
     return [_to_response(i) for i in items]
@@ -4414,6 +4433,10 @@ def _approval_change_log(
 
 
 def _can_edit_knowledge(item: Knowledge, user: User) -> bool:
+    try:
+        require_local_knowledge(item)
+    except HTTPException:
+        return False
     if user.role == "super_admin":
         return True
     if item.status == KnowledgeStatus.PUBLISHED:
@@ -4616,6 +4639,7 @@ def update_knowledge(
     item = db.query(Knowledge).filter(Knowledge.id == knowledge_id).first()
     if not item:
         raise HTTPException(404, "知识条目不存在")
+    require_local_knowledge(item)
     is_admin = current_user.role == "super_admin"
     is_owner = item.created_by == current_user.username
     if item.status == KnowledgeStatus.PUBLISHED:
@@ -4711,6 +4735,13 @@ def update_knowledge(
             item.applicable_categories,
         ),
     )
+    require_local_scope(db, {
+        "knowledge_origin": updates.get("knowledge_origin", item.knowledge_origin),
+        "business_type": updates.get("business_type", item.business_type),
+        "applicable_categories": updates.get(
+            "applicable_categories", item.applicable_categories,
+        ),
+    })
     before_data = _knowledge_snapshot(item)
     try:
         for field, val in updates.items():
@@ -4826,6 +4857,7 @@ def delete_knowledge(knowledge_id: str, db: Session = Depends(get_db), _=Depends
             status_code=422,
             detail="机型配置信息由飞书专用同步维护，不能人工删除。",
         )
+    require_local_knowledge(item)
     try:
         for media in item.media:
             enqueue_media_deletion(
@@ -4941,6 +4973,7 @@ def submit_review(
     item = db.query(Knowledge).filter(Knowledge.id == knowledge_id).first()
     if not item:
         raise HTTPException(404, "知识条目不存在")
+    require_local_knowledge(item)
     if item.status != KnowledgeStatus.DRAFT:
         raise HTTPException(400, "只有草稿状态才能提交审核")
     if current_user.role != "super_admin" and item.created_by != current_user.username:
@@ -5015,6 +5048,7 @@ def approve_knowledge(
     item = db.query(Knowledge).filter(Knowledge.id == knowledge_id).first()
     if not item:
         raise HTTPException(404, "知识条目不存在")
+    require_local_knowledge(item)
     if item.status != KnowledgeStatus.REVIEW:
         raise HTTPException(400, "只有审核中状态才能审批通过")
     if _reclassify_for_review(db, item, actor=current_user.username):
@@ -5102,6 +5136,15 @@ def batch_approve_knowledge(
                     error_message="知识条目不存在。",
                 )
             )
+            continue
+        try:
+            require_local_knowledge(item)
+        except HTTPException:
+            failed += 1
+            results.append(KnowledgeBatchApproveResult(
+                knowledge_id=knowledge_id, status="failed", error_code="FEISHU_MANAGED",
+                error_message="该品类在飞书统一维护审核。请在草稿跟踪查看。",
+            ))
             continue
         if item.status == KnowledgeStatus.PUBLISHED:
             reused += 1
@@ -5233,6 +5276,7 @@ def deprecate_knowledge(
             status_code=422,
             detail="机型配置信息由飞书专用同步维护，不能人工废弃。",
         )
+    require_local_knowledge(item)
     before_data = _knowledge_snapshot(item)
     changed_at = datetime.utcnow()
     item.status = KnowledgeStatus.DEPRECATED
@@ -5267,6 +5311,7 @@ def restore_knowledge(
             status_code=422,
             detail="机型配置信息由飞书专用同步维护，不能人工恢复。",
         )
+    require_local_knowledge(item)
     if item.status != KnowledgeStatus.DEPRECATED:
         raise HTTPException(400, "Only deprecated knowledge items can be restored.")
     before_data = _knowledge_snapshot(item)
@@ -5577,6 +5622,7 @@ def submit_candidate(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_permission("knowledge:create")),
 ):
+    require_local_scope(db, body.model_dump())
     decision = _check_manual_deduplication(
         db,
         title=body.title,
@@ -5654,6 +5700,7 @@ def search_knowledge(
     if not ranked:
         q = db.query(Knowledge).filter(
             Knowledge.status == KnowledgeStatus.PUBLISHED,
+            answer_visible_clause(),
             Knowledge.knowledge_origin == body.knowledge_origin,
             Knowledge.business_type == body.business_type,
         )
