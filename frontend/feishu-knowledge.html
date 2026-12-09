@@ -98,7 +98,8 @@
           <div class="field"><label>业务类型</label>
             <select id="f-business"><option value="self_operated">自营回收</option><option value="aggregated">聚合回收</option></select>
           </div>
-          <div class="field"><label>品类</label><input id="f-product" value="手机"></div>
+          <div class="field"><label>来源品类</label><input id="f-product" value="手机"></div>
+          <p class="muted wide">自营 12 品类分别配置。其他品类共用【聚合回收】草稿和知识库，来源品类填“聚合回收”，表内“适用范围”填写实际聚合品类；无需增加“适用类目”列。</p>
           <div class="field wide"><label>草稿箱链接 / 子表名</label>
             <div class="row"><input id="f-draft-url" style="flex:2" placeholder="https://….feishu.cn/wiki/… 或 /sheets/…"><input id="f-draft-sheet" style="flex:1" value="Sheet1"></div>
           </div>
@@ -317,6 +318,12 @@
       $('f-formal-sheet').value = s.formal_sheet || '标准内容'; $('f-active').value = s.active_status || '生效中';
       $('f-inactive').value = s.inactive_status || '已停用'; $('f-pending').value = s.pending_status || '待审核';
       $('f-approval').value = s.approval_status || '已审核';
+      var aggregated = s.business_type === 'aggregated' && s.product_name === '聚合回收';
+      $('f-product').readOnly = aggregated;
+      $('d-product').readOnly = aggregated;
+      $('d-product').value = aggregated ? '' : s.product_name || '';
+      $('d-scope').placeholder = aggregated ? '实际聚合品类，例如：洗衣机、空调' : '品牌、机型或通用';
+      if (aggregated && $('d-scope').value === '通用') $('d-scope').value = '';
     }
     function saveSource() {
       var existing = currentSource() || {};
@@ -480,6 +487,10 @@
       state.sourceId = this.value === 'new' ? null : this.value; fillSourceForm(); loadSourceData();
     });
     $('btn-save-source').addEventListener('click', saveSource);
+    $('f-business').addEventListener('change', function () {
+      $('f-product').readOnly = this.value === 'aggregated';
+      $('f-product').value = this.value === 'aggregated' ? '聚合回收' : '';
+    });
     $('btn-reload').addEventListener('click', function () { loadSources().then(loadSourceData); });
     $('btn-sync-dry').addEventListener('click', function () { syncSource(true); });
     $('btn-sync').addEventListener('click', function () { syncSource(false); });

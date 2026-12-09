@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import datetime
 
 from app.core.config import settings
+from app.services.applicability import scope_keys
+from app.services.feishu_scope import aggregated_category_names, is_aggregated_product
 
 
 FORMAL_HEADERS = [
@@ -102,7 +105,12 @@ def cell_text(value) -> str:
     return str(value).strip()
 
 
-def encode_scope(brands=None, models=None, scenes=None):
+def encode_scope(brands=None, models=None, scenes=None, *, categories=None):
+    if categories is not None:
+        categories = aggregated_category_names(categories)
+        if not brands and not models and not scenes:
+            return "\n".join(categories)
+        return json.dumps({"品类": categories, "品牌": brands or [], "机型": models or [], "场景": scenes or []}, ensure_ascii=False)
     if not brands and not models and not scenes:
         return "通用"
     return json.dumps({"品牌": brands or [], "机型": models or [], "场景": scenes or []}, ensure_ascii=False)
@@ -115,10 +123,53 @@ def decode_scope(value):
             parsed = json.loads(text)
         except ValueError as exc:
             raise FeishuSheetError("适用范围 JSON 无效。") from exc
-        if set(parsed) != {"品牌", "机型", "场景"} or any(not isinstance(parsed[k], list) for k in parsed):
+        if not isinstance(parsed, dict):
+            raise FeishuSheetError("适用范围 JSON 必须是对象。")
+        allowed = {"品牌", "机型", "场景"}
+        valid_keys = (set(parsed) == allowed or (
+            "品类" in parsed and set(parsed) <= allowed | {"品类"}
+        ))
+        if not valid_keys or any(not isinstance(parsed[k], list) for k in parsed):
             raise FeishuSheetError("结构化适用范围须包含品牌、机型、场景三个数组。")
-        return parsed["品牌"], parsed["机型"], parsed["场景"]
+        return parsed.get("品牌", []), parsed.get("机型", []), parsed.get("场景", [])
     return ([] if text in {"", "通用"} else [v.strip() for v in text.replace("；", "\n").split("\n") if v.strip()]), [], []
+
+
+def scope_categories(value):
+    text = cell_text(value)
+    if text.startswith("{"):
+        decode_scope(text)
+        values = json.loads(text).get("品类", [])
+    else:
+        values = [v.strip() for v in re.split(r"[\n；;、，,]+", text) if v.strip()]
+    try:
+        return aggregated_category_names(values)
+    except ValueError as exc:
+        raise FeishuSheetError(str(exc), "FEISHU_SCOPE_CONFLICT") from exc
+
+
+def normalize_source_fields(fields, *, product_name):
+    """聚合表从适用范围读实际品类，适用类目仅作内部兼容字段。"""
+    values = dict(fields)
+    if is_aggregated_product(product_name):
+        categories = scope_categories(values.get("适用范围"))
+        explicit = values.get("适用类目", "")
+        if explicit and scope_keys(
+            [v.strip() for v in re.split(r"[\n；;、，,]+", explicit) if v.strip()], "category",
+        ) != scope_keys(categories, "category"):
+            raise FeishuSheetError("适用范围中的品类与适用类目不一致，请在飞书核对。", "FEISHU_SCOPE_CONFLICT")
+        values["适用类目"] = "\n".join(categories)
+    elif "适用类目" not in values:
+        values["适用类目"] = cell_text(product_name)
+    return values
+
+
+def decode_source_scope(value, *, product_name):
+    if is_aggregated_product(product_name):
+        scope_categories(value)
+        if not cell_text(value).startswith("{"):
+            return [], [], []
+    return decode_scope(value)
 
 
 def header_index(headers: list, required: list[str]) -> dict[str, int]:
@@ -180,8 +231,7 @@ def parse_formal_rows(
             name: cell_text(cells[index]) if index < len(cells) else ""
             for name, index in indexes.items()
         }
-        if "适用类目" not in indexes:
-            row["适用类目"] = cell_text(product_name)
+        row = normalize_source_fields(row, product_name=product_name)
         row["_row"] = row_no
         rows.append(row)
         if max_rows and len(rows) > max_rows:
@@ -210,8 +260,7 @@ def parse_draft_rows(
             name: cell_text(cells[index]) if index < len(cells) else ""
             for name, index in indexes.items()
         }
-        if "适用类目" not in indexes:
-            row["适用类目"] = cell_text(product_name)
+        row = normalize_source_fields(row, product_name=product_name)
         for name, index in extra.items():
             row[name] = cell_text(cells[index]) if index < len(cells) else ""
         row["_row"] = row_no

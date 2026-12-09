@@ -42,6 +42,19 @@ class FeishuRouteTests(unittest.TestCase):
         self.assertNotIn("知识关联键", data["formal_fields"])
         self.assertNotIn("基准版本", data["draft_fields"])
 
+    def test_aggregated_pool_is_one_source_for_all_categories(self):
+        body = {**flow.SOURCE_BODY, "name": "聚合回收统一来源",
+                "business_type": "aggregated", "product_name": "聚合回收"}
+        result = self.client.put("/api/v1/feishu-knowledge/sources/new", json=body)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()["product_name"], "聚合回收")
+        self.assertEqual(self.db.query(FeishuKnowledgeSource).count(), 2)
+        duplicate = self.client.put("/api/v1/feishu-knowledge/sources/new", json=body)
+        self.assertEqual(duplicate.status_code, 409, duplicate.text)
+        per_category = self.client.put("/api/v1/feishu-knowledge/sources/new",
+                                       json={**body, "product_name": "洗衣机"})
+        self.assertEqual(per_category.status_code, 422, per_category.text)
+
     def test_verify_formal_sheet_without_category_uses_source_without_writes(self):
         fake = get_mock_client()
         token, sheet, _ = fake.resolve_wiki_sheet(flow.FORMAL_URL, "标准内容")

@@ -8,10 +8,10 @@ from datetime import datetime
 
 from app.models.feishu_knowledge import FeishuKnowledgeSource
 from app.models.knowledge import Category, Knowledge, KnowledgeStatus
-from app.services.applicability import scope_keys
 from app.services.feishu_sheet import FORMAL_HEADERS, cell_text, parse_formal_rows, formal_header_index, encode_scope
 from app.services.knowledge_excel import _export_content
 from app.services.knowledge_governance import knowledge_version
+from app.services.feishu_scope import aggregated_category_names, is_aggregated_source, source_includes_categories
 
 
 def digest(value):
@@ -19,8 +19,7 @@ def digest(value):
 
 
 def in_source_scope(item, source):
-    values = scope_keys(item.applicable_categories, "category")
-    return not values or bool(values & scope_keys([source.product_name], "category"))
+    return source_includes_categories(source, item.applicable_categories)
 
 
 def effective_items(db, source):
@@ -129,7 +128,8 @@ def item_fields(db, source, item):
     return {
         "百晓生知识ID": cell_text(old.get("百晓生知识ID")),
         "答疑中台知识ID": item.id,
-        "适用范围": encode_scope(item.applicable_brands, item.applicable_models, item.applicable_scenes),
+        "适用范围": encode_scope(item.applicable_brands, item.applicable_models, item.applicable_scenes,
+                              categories=item.applicable_categories if is_aggregated_source(source) else None),
         "主标题": item.title,
         "副标题": "\n".join(item.subtitles or []),
         "知识内容": body,
@@ -139,7 +139,8 @@ def item_fields(db, source, item):
         "知识分类": category.name if category else item.category_id,
         "知识来源": {"headquarters_standard": "总部标准", "business_accumulation": "业务沉淀"}[item.knowledge_origin],
         "关联标准项": "\n".join(item.related_standard_items or []),
-        "适用类目": "\n".join(cell_text(value) for value in (item.applicable_categories or [])),
+        "适用类目": "\n".join(aggregated_category_names(item.applicable_categories) if is_aggregated_source(source)
+                          else [cell_text(value) for value in (item.applicable_categories or [])]),
         "来源版本": cell_text(old.get("来源版本")) or knowledge_version(item),
         # 存量权限明确继承答疑，不推断成双方可用。
         "使用对象": "答疑",
@@ -185,7 +186,7 @@ def preview_baseline(db, source, *, client):
         if (not item.applicable_categories
                 or any(not isinstance(value, str) for value in item.applicable_categories)):
             errors.append("通用或结构化适用类目无法自动无损初始化，请先人工对账确认范围")
-        elif "适用类目" not in indexes and set(item.applicable_categories) != {source.product_name}:
+        elif not is_aggregated_source(source) and "适用类目" not in indexes and set(item.applicable_categories) != {source.product_name}:
             errors.append("正式表未设置“适用类目”列，不能承载跨品类知识；请先补充该列或人工对账")
         if item.feishu_source_id == source.id and not matches:
             errors.append("已绑定的正式记录缺失，需要在飞书对账，不能重新新增")
@@ -276,7 +277,7 @@ def apply_baseline(db, source, payload, *, client):
             raise ValueError("初始化期间中台内容变化，请重新生成清单。")
         raw = _read_rows(client, token, sheet)
         indexes = formal_header_index(raw[0], product_name=source.product_name)
-        if "适用类目" not in indexes and set(record["fields"]["适用类目"].splitlines()) != {source.product_name}:
+        if not is_aggregated_source(source) and "适用类目" not in indexes and set(record["fields"]["适用类目"].splitlines()) != {source.product_name}:
             raise ValueError("正式表缺少“适用类目”列，无法完整保留知识范围，请重新预览对账。")
         rows = parse_formal_rows(raw, product_name=source.product_name)
         matches = [r for r in rows if r["知识关联键"] == record["key"] or r["答疑中台知识ID"] == record["id"]]

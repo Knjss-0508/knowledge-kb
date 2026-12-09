@@ -18,6 +18,8 @@ from app.services.knowledge_excel import (
     _validate_xlsx_container,
 )
 from app.services.knowledge_governance import knowledge_version
+from app.services.feishu_scope import is_aggregated_source
+from app.services.feishu_sheet import FeishuSheetError, normalize_source_fields
 
 
 FORMAL_HEADERS = [
@@ -50,7 +52,7 @@ def get_source(db: Session, source_id: str) -> FeishuKnowledgeSource:
     return source
 
 
-def read_formal_workbook(data: bytes, sheet_name: str) -> list[dict[str, str]]:
+def read_formal_workbook(data: bytes, sheet_name: str, *, product_name="") -> list[dict[str, str]]:
     if not data or len(data) > MAX_IMPORT_FILE_BYTES:
         fail("请选择不超过 5MB 的正式库 Excel 文件。")
     try:
@@ -66,9 +68,10 @@ def read_formal_workbook(data: bytes, sheet_name: str) -> list[dict[str, str]]:
         rows = sheet.iter_rows()
         first = next(rows, ())
         headers = [str(cell.value or "").strip() for cell in first]
-        if any(headers.count(h) != 1 for h in FORMAL_HEADERS):
+        required = [h for h in FORMAL_HEADERS if h != "适用类目" or not product_name or "适用类目" in headers]
+        if any(headers.count(h) != 1 for h in required):
             fail("正式表必须包含且仅包含一列对应的 16 个模板字段，不能有重复表头。")
-        indexes = {h: headers.index(h) for h in FORMAL_HEADERS}
+        indexes = {h: headers.index(h) for h in required}
         for key_column in ("知识关联键", "正式知识键"):
             if key_column in headers:
                 if headers.count(key_column) != 1:
@@ -92,7 +95,10 @@ def read_formal_workbook(data: bytes, sheet_name: str) -> list[dict[str, str]]:
                 if len(values[label]) > 100_000:
                     fail(f"第 {row_number} 行“{label}”超过长度限制。")
             values["_row"] = str(row_number)
-            result.append(values)
+            try:
+                result.append(normalize_source_fields(values, product_name=product_name))
+            except FeishuSheetError as exc:
+                fail(f"第 {row_number} 行：{exc}")
         return result
     finally:
         book.close()
@@ -104,6 +110,10 @@ def plan_snapshot(db: Session, source, rows: list[dict[str, str]]) -> dict:
     seen_keys, seen_ids = set(), set()
     operations = []
     for fields in rows:
+        try:
+            fields = normalize_source_fields(fields, product_name=source.product_name)
+        except FeishuSheetError as exc:
+            fail(str(exc))
         row = fields["_row"]
         knowledge_id = fields["答疑中台知识ID"]
         key = fields.get("知识关联键") or fields.get("正式知识键") or ("id:" + knowledge_id if knowledge_id else "")
@@ -132,7 +142,7 @@ def plan_snapshot(db: Session, source, rows: list[dict[str, str]]) -> dict:
         from app.services.feishu_sync import validate_formal_fields, FeishuSyncError
         try:
             validate_formal_fields(db, source, fields)
-        except FeishuSyncError as exc:
+        except (FeishuSyncError, FeishuSheetError) as exc:
             fail(f"第 {row} 行：{exc}")
         origin = ORIGINS.get(fields["知识来源"])
         if not origin:
@@ -147,7 +157,7 @@ def plan_snapshot(db: Session, source, rows: list[dict[str, str]]) -> dict:
         if not state:
             fail(f"第 {row} 行不属于配置的正式生效或失效状态。")
         scopes = _split_values(fields["适用类目"])
-        if source.product_name not in scopes:
+        if not is_aggregated_source(source) and source.product_name not in scopes:
             fail(f"第 {row} 行适用类目需包含来源品类“{source.product_name}”；本批次不猜测类目ID或别名。")
         if state == "deprecated" and target is None:
             fail(f"第 {row} 行失效知识没有已绑定的中台记录。")

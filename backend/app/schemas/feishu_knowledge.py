@@ -4,6 +4,8 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.schemas.knowledge import BusinessType
+from app.services.candidate_business import business_type_for_products
+from app.services.feishu_scope import AGGREGATED_PRODUCT_NAME
 
 
 ChangeType = Literal["新增", "修改", "融合", "停用", "恢复"]
@@ -45,6 +47,10 @@ class FeishuSourceWrite(BaseModel):
 
     @model_validator(mode="after")
     def distinct_states(self):
+        if self.enabled and self.business_type == "aggregated" and self.product_name != AGGREGATED_PRODUCT_NAME:
+            raise ValueError("所有聚合品类共用一个来源，来源品类请填写“聚合回收”，实际品类写在表内“适用范围”。")
+        if self.enabled and self.business_type == "self_operated" and business_type_for_products([self.product_name]) != "self_operated":
+            raise ValueError("自营回收仅支持既定 12 品类，其余品类请使用“聚合回收”来源。")
         if self.active_status == self.inactive_status:
             raise ValueError("生效与失效状态不能相同")
         if self.pending_status == self.approval_status:

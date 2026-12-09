@@ -39,7 +39,8 @@
       <div class="uk-config-grid">
         <section class="uk-card"><h3>{{state.config.id==='new'?'添加品类':state.config.product_name+'接入配置'}}</h3>
           <label>来源名称<input class="inp" v-model="state.config.name" placeholder="例如：手机统一知识库"></label>
-          <div class="uk-pair"><label>适用品类<input class="inp" v-model="state.config.product_name" placeholder="例如：手机"></label><label>业务类型<select class="inp" v-model="state.config.business_type"><option value="self_operated">自营回收</option><option value="aggregated">聚合回收</option></select></label></div>
+          <div class="uk-pair"><label>来源品类<input class="inp" v-model="state.config.product_name" :readonly="state.config.business_type==='aggregated'" placeholder="例如：手机；聚合共用：聚合回收"></label><label>业务类型<select class="inp" v-model="state.config.business_type" @change="state.config.product_name=state.config.business_type==='aggregated'?'聚合回收':''"><option value="self_operated">自营回收</option><option value="aggregated">聚合回收</option></select></label></div>
+          <p class="hint" v-if="state.config.business_type==='aggregated'">所有聚合品类共用【聚合回收】草稿和【聚合回收】知识库。每条知识的“适用范围”填写实际品类，如“洗衣机、空调”；多个品类也可换行填写。</p>
           <label>草稿箱电子表格链接<input class="inp" v-model="state.config.draft_url" placeholder="飞书 Wiki 或 Sheets 链接"></label>
           <label>正式库电子表格链接<input class="inp" v-model="state.config.formal_url" placeholder="飞书 Wiki 或 Sheets 链接"></label>
           <div class="uk-pair"><label>草稿工作表<input class="inp" v-model="state.config.draft_sheet"></label><label>正式工作表<input class="inp" v-model="state.config.formal_sheet"></label></div>
@@ -58,7 +59,7 @@
           <div class="uk-notice">北京时间 · Asia/Shanghai<br>下次执行：{{state.nextRun || '未安排'}}<br>{{state.workerEnabled?'定期调度已启用':'后台定期调度未启用，保存计划后需配置 FEISHU_SYNC_ENABLED'}}</div>
           <p class="hint">正式库按此计划回流。草稿投递和发布走独立任务；审核状态由后台定期读取。</p>
           <button class="btn bp" @click="$emit('save-schedule')" :disabled="state.loading">保存循环计划</button>
-          <h3>字段约定</h3><p class="hint">按品类分别绑定草稿箱与正式库，两表均无需“适用类目”列。正式库保留 15 个业务字段，草稿箱保留 18 个业务字段；品类由来源绑定提供。两表均需“知识关联键”，草稿另需“基准版本”。按实际表头定位，支持调整列顺序；已有“适用类目”列仍兼容并校验。</p>
+          <h3>字段约定</h3><p class="hint">自营 12 品类分别绑定草稿箱与正式库，品类由来源提供；其余品类共用聚合回收来源，实际品类写在“适用范围”。两表均无需新增“适用类目”列。正式库保留 15 个业务字段，草稿箱保留 18 个业务字段；两表均需“知识关联键”，草稿另需“基准版本”。按实际表头定位，支持调整列顺序；已有“适用类目”列须与范围一致。品牌、机型、场景限制可使用包含“品类、品牌、机型、场景”数组的 JSON 保留。</p>
           <details><summary>正式知识字段 · 15 列</summary><p class="uk-content">{{state.formalFields.filter(h=>h!=='适用类目').join('、')}}</p></details>
           <details><summary>草稿字段 · 18 列</summary><p class="uk-content">{{state.draftFields.filter(h=>h!=='适用类目').join('、')}}</p></details>
           <p class="hint">业务沉淀按品类进入对应草稿箱，人工在飞书复核后发布到该品类正式库，再同步中台并回填知识 ID。自动投递需有明确品类及已完成接管的来源；品类缺失时暂停投递。</p>
@@ -150,12 +151,19 @@
           try{var r=await this.ukApi('/summary'+(sourceId?'?source_id='+encodeURIComponent(sourceId):''));if(sourceId)this.feishu.draftSummary=r;else this.feishu.summary=r;}
           catch(e){this.feishu.error=e.message;}
         },
+        unifiedSourceCoversCategory:function(source,category){
+          if(source.business_type==='aggregated' && source.product_name==='聚合回收'){
+            var selfOperated=['手机','平板电脑','平板','耳机/耳麦','耳机','耳麦','蓝牙耳机','笔记本','笔记本电脑','游戏机','游戏主机','掌机','游戏卡带','游戏卡','Switch卡带','实体游戏卡','单电/微单机身','单电机身','微单机身','单电','微单','单反机身','单反','相机镜头','镜头','手写笔','触控笔','学习机','学习平板','智能手表','手表'];
+            return !!category && !['聚合回收','通用','全部','全品类'].includes(category) && !selfOperated.includes(category);
+          }
+          return source.product_name===category;
+        },
         unifiedTakeoverSources:function(){
           var filter=this.f || {},self=this;
           var categories=(filter.applicableCategoryIds || []).map(function(id){return self.listFilterSelectedLabel('applicableCategories',id);});
           return ((this.feishu || {}).sources || []).filter(function(s){
             return s.enabled && s.takeover_enabled && (!filter.business_type || s.business_type===filter.business_type)
-              && (!categories.length || categories.includes(s.product_name));
+              && (!categories.length || categories.some(function(category){return self.unifiedSourceCoversCategory(s,category);}));
           });
         },
         unifiedHasTakeover:function(){return (this.f || {}).knowledge_origin!=='model_configuration' && this.unifiedTakeoverSources().length>0;},
@@ -172,7 +180,7 @@
           var enabled=this.unifiedTakeoverSources();
           if(this.f.knowledge_origin==='model_configuration' || !this.f.business_type || !(this.f.applicableCategoryIds || []).length || !enabled.length)return oldOpenNew.call(this);
           var self=this;
-          if(!this.f.applicableCategoryIds.every(function(id){return enabled.some(function(s){return s.product_name===self.listFilterSelectedLabel('applicableCategories',id);});}))return oldOpenNew.call(this);
+          if(!this.f.applicableCategoryIds.every(function(id){return enabled.some(function(s){return self.unifiedSourceCoversCategory(s,self.listFilterSelectedLabel('applicableCategories',id));});}))return oldOpenNew.call(this);
           if(enabled.length===1)return this.feishuMaintainItem({source_id:enabled[0].id},'draft');
           this.openFeishuDrafts();this.showCandidateReviewNotice('请先选择对应品类，再前往飞书草稿箱新建知识。');
         },
