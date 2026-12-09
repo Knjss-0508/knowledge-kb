@@ -125,6 +125,32 @@ assert(vm.statusTabs().length === 1 && vm.statusTabs()[0].value === 'published',
     )
 
 
+def test_aggregated_categories_open_the_same_managed_draft_box() -> None:
+    _run_frontend_behavior(
+        r"""
+vm.f = {status: '', knowledge_origin: '', business_type: 'aggregated', applicableCategoryIds: ['washer','fridge']};
+vm.feishu = {sources: [{id: 'aggregated-source', enabled: true, takeover_enabled: true, product_name: '聚合回收', business_type: 'aggregated'}]};
+vm.currentUser = {role: 'super_admin'};
+vm.view = 'knowledge';
+vm.listFilterSelectedLabel = function(key,id) { return {washer:'洗衣机',fridge:'冰箱',phone:'手机'}[id]; };
+let maintained = null;
+vm.feishuMaintainItem = function(item,type) { maintained = {item:item,type:type}; };
+assert(vm.unifiedHasTakeover(), 'both aggregated categories should use the pool');
+assert(vm.knowledgeFilterParams().get('formal_only') === 'true', 'aggregated formal filter should apply');
+vm.openNew();
+assert(maintained.item.source_id === 'aggregated-source' && maintained.type === 'draft', 'one pool draft box must handle all aggregated categories');
+vm.f.applicableCategoryIds = ['phone'];
+assert(!vm.unifiedHasTakeover(), 'self-operated category must not enter aggregated pool');
+vm.f.applicableCategoryIds = ['washer'];
+vm.f.business_type = 'self_operated';
+assert(!vm.unifiedHasTakeover(), 'self-operated business must stay outside aggregated source');
+vm.f.business_type = 'aggregated';
+vm.feishu.sources[0].takeover_enabled = false;
+assert(!vm.unifiedHasTakeover(), 'disabled takeover must preserve original local workflow');
+""",
+    )
+
+
 def test_quick_review_supports_continuous_actions_and_keyboard_shortcuts() -> None:
     assert "通过并下一条" in FRONTEND
     assert "废弃并下一条" in FRONTEND

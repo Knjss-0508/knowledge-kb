@@ -139,6 +139,21 @@ class FeishuUpdateScopeTests(unittest.TestCase):
             "applicable_categories": ["洗衣机"],
         })
 
+    def test_patch_cannot_enter_the_shared_aggregated_pool(self):
+        self.db.add(FeishuKnowledgeSource(
+            id="fss-aggregated-pool", name="聚合回收统一来源",
+            business_type="aggregated", product_name="聚合回收",
+            config={"enabled": True, "takeover_enabled": True,
+                    "formal_url": "https://mock.feishu.cn/wiki/aggregated-formal"},
+            updated_by="tester",
+        ))
+        self.db.commit()
+        item = self.local_item()
+        self.assert_scope_rejected(item, {
+            "business_type": "self_operated", "applicable_categories": ["洗衣机"],
+            "applicable_brands": [], "applicable_models": [],
+        })
+
     def test_unmanaged_title_patch_keeps_existing_scope(self):
         item = self.local_item()
         with patch(

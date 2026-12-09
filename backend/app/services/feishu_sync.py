@@ -51,9 +51,11 @@ from app.services.feishu_sheet import (
     parse_draft_rows,
     parse_formal_rows,
     rows_as_dicts,
-    decode_scope,
+    decode_source_scope,
+    normalize_source_fields,
 )
 from app.services.knowledge_governance import knowledge_version
+from app.services.feishu_scope import is_aggregated_source
 
 
 class FeishuSyncError(RuntimeError):
@@ -232,7 +234,7 @@ def _find_knowledge(
 
 
 def _require_inferred_scope(target, source, indexes):
-    if target is not None and "适用类目" not in indexes:
+    if target is not None and "适用类目" not in indexes and not is_aggregated_source(source):
         from app.services.applicability import scope_keys
         if scope_keys(target.applicable_categories, "category") != scope_keys([source.product_name], "category"):
             raise FeishuSyncError(
@@ -251,11 +253,13 @@ def validate_formal_fields(db, source, fields):
         raise FeishuSyncError("知识关联键不能超过 64 字。")
     if fields.get("生效状态") not in {config.get("active_status", FORMAL_ACTIVE), config.get("inactive_status", FORMAL_INACTIVE)}:
         raise FeishuSyncError("生效状态未识别。")
-    if source.product_name not in _split_lines(fields.get("适用类目")):
+    if is_aggregated_source(source):
+        normalize_source_fields(fields, product_name=source.product_name)
+    elif source.product_name not in _split_lines(fields.get("适用类目")):
         raise FeishuSyncError("适用类目必须包含当前来源品类。", "FEISHU_SCOPE_CONFLICT")
     _origin_from_label(fields.get("知识来源"))
     _category_id(db, fields.get("知识分类"))
-    decode_scope(fields.get("适用范围"))
+    decode_source_scope(fields.get("适用范围"), product_name=source.product_name)
     audiences = {
         "答疑": "answer", "答疑中台": "answer", "百晓生": "baixiaosheng",
         "双方": "both", "答疑和百晓生共用": "both",
@@ -297,8 +301,8 @@ def _upsert_knowledge(
     target = _find_knowledge(
         db, source, correlation_key, cell_text(fields.get("答疑中台知识ID"))
     )
-    scopes = _split_lines(fields.get("适用类目"))
-    if source.product_name not in scopes:
+    scopes = _split_lines(normalize_source_fields(fields, product_name=source.product_name).get("适用类目"))
+    if not is_aggregated_source(source) and source.product_name not in scopes:
         raise FeishuSyncError("适用类目必须包含当前来源品类。", "FEISHU_SCOPE_CONFLICT")
     audience = cell_text(fields.get("使用对象"))
     audiences = config.get("audience_mapping") or {
@@ -317,7 +321,7 @@ def _upsert_knowledge(
     content["recommended_reply"] = cell_text(fields.get("推荐回复"))
     origin = _origin_from_label(fields.get("知识来源"))
     category_id = _category_id(db, fields.get("知识分类"))
-    brands, models, scenes = decode_scope(fields.get("适用范围"))
+    brands, models, scenes = decode_source_scope(fields.get("适用范围"), product_name=source.product_name)
     now = _now()
     metadata = {
         **((target.feishu_metadata or {}) if target else {}),
@@ -724,7 +728,9 @@ def create_draft(
         if correlation_key and correlation_key != target.feishu_record_key:
             raise FeishuSyncError("修订关联键与原知识不一致。", "FEISHU_KEY_CONFLICT")
     values = {name: cell_text(fields.get(name, "")) for name in DRAFT_HEADERS}
-    if "适用类目" not in fields:
+    if is_aggregated_source(source):
+        values = normalize_source_fields(values, product_name=source.product_name)
+    elif "适用类目" not in fields:
         values["适用类目"] = source.product_name
     values["变更类型"] = change_type
     values["草稿状态"] = REVIEW_PENDING
@@ -802,7 +808,9 @@ def _draft_row_values(draft: FeishuKnowledgeDraft) -> list[str]:
 
 def _draft_sheet_indexes(headers, source, fields):
     indexes = draft_header_index(headers, product_name=source.product_name)
-    if "适用类目" not in indexes and set(_split_lines(fields.get("适用类目"))) != {source.product_name}:
+    if is_aggregated_source(source):
+        normalize_source_fields(fields, product_name=source.product_name)
+    elif "适用类目" not in indexes and set(_split_lines(fields.get("适用类目"))) != {source.product_name}:
         raise FeishuSheetError("草稿表按品类绑定，当前草稿范围与绑定品类不一致，已停止投递或发布；请先核对知识适用范围。",
                                "FEISHU_SCOPE_CONFLICT")
     return indexes
@@ -938,7 +946,7 @@ def _publish_to_formal(
         for name in FORMAL_HEADERS if name not in FORMAL_ID_FIELDS
     }
     validate_formal_fields(db, source, expected)
-    if "适用类目" not in indexes and set(_split_lines(expected.get("适用类目"))) != {source.product_name}:
+    if not is_aggregated_source(source) and "适用类目" not in indexes and set(_split_lines(expected.get("适用类目"))) != {source.product_name}:
         raise FeishuSyncError("正式表未设置“适用类目”列，仅可发布当前绑定品类；跨品类知识需先补充该列。",
                               "FEISHU_SCOPE_CONFLICT")
     already_written = existing is not None and _business_fields_hash(existing) == _business_fields_hash(expected)
@@ -986,6 +994,8 @@ def _publish_to_formal(
         if not already_written:
             # 只写批准的业务字段，保留百晓生/中台 ID 及未知列。
             for name, value in expected.items():
+                if name == "适用类目" and name not in indexes and is_aggregated_source(source):
+                    continue
                 if cell_text(existing.get(name)) != value:
                     current_raw = _read_rows(client, spreadsheet_token, sheet_id)
                     current = [r for r in parse_formal_rows(current_raw, product_name=source.product_name)

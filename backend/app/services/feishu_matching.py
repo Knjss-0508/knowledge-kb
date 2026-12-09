@@ -21,12 +21,15 @@ from app.services.knowledge_excel import _export_content
 from app.services.knowledge_governance import knowledge_version
 from app.services.feishu_sheet import encode_scope
 from app.services.feishu_media import export_content
+from app.services.feishu_scope import (
+    aggregated_category_names, categories_overlap, category_keys,
+    is_aggregated_source, source_includes_categories,
+)
 
 
 def sources_for_knowledge(db, knowledge):
     if knowledge.get("knowledge_origin") == "model_configuration":
         return []
-    categories = scope_keys(knowledge.get("applicable_categories"), "category")
     if not isinstance(db, Session):
         return []
     # 老安装和独立模块尚未迁移飞书表时维持原路径；已存在的绑定仍由治理层阻止写入。
@@ -37,7 +40,7 @@ def sources_for_knowledge(db, knowledge):
     return [
         s for s in db.query(FeishuKnowledgeSource).filter_by(business_type=knowledge.get("business_type")).all()
         if s.config.get("enabled", True) and s.config.get("takeover_enabled")
-        and (not categories or bool(categories & scope_keys([s.product_name], "category")))
+        and source_includes_categories(s, knowledge.get("applicable_categories"))
     ]
 
 
@@ -53,10 +56,16 @@ def queue_ingestion(db, item):
     tracking = metadata.get("feishu") or {}
     if tracking.get("draft_ids") or tracking.get("status") == "covered":
         return True
-    if not scope_keys(knowledge.get("applicable_categories"), "category"):
+    scope_error = ""
+    if any(is_aggregated_source(source) for source in sources):
+        try:
+            aggregated_category_names(knowledge.get("applicable_categories"))
+        except ValueError as exc:
+            scope_error = str(exc)
+    if not scope_keys(knowledge.get("applicable_categories"), "category") or scope_error:
         item.review_metadata = {**metadata, "feishu": {
             **tracking, "status": "scope_hold", "source_ids": [s.id for s in sources],
-            "blocking_reasons": ["适用品类缺失，请由上游补齐后重新自动检查；不能默认投递到某一品类。"],
+            "blocking_reasons": [scope_error or "适用品类缺失，请由上游补齐后重新自动检查；不能默认投递到某一品类。"],
         }}
         item.status = "feishu_scope_hold"
         return True
@@ -171,6 +180,10 @@ def match_ingestion(db, source, ingestion_id, *, max_chunks=None):
         knowledge = payload.get("knowledge") or {}
         model = payload.get("model_review") or metadata.get("model_review") or {}
         tracking = dict(metadata.get("feishu") or {})
+    if is_aggregated_source(source):
+        aggregated_category_names(knowledge.get("applicable_categories"))
+        if source not in sources_for_knowledge(db, knowledge):
+            raise ValueError("自动质量检查后的候选业务或品类变化，请重新接入。")
     blockers = draft_blocking_reasons(knowledge) + media_blockers(knowledge.get("content"), db)
     # 推荐回复允许为空，由现有模型补全后再检查；不能把人工通过当作自动质量依据。
     if not upstream_candidate_eligible(payload.get("selection")):
@@ -192,7 +205,8 @@ def match_ingestion(db, source, ingestion_id, *, max_chunks=None):
         Knowledge.business_type == source.business_type, Knowledge.status == KnowledgeStatus.PUBLISHED,
         Knowledge.knowledge_origin.in_(["headquarters_standard", "business_accumulation"]),
     ).order_by(Knowledge.id).all()
-    relevant = [r for r in relevant if in_source_scope(r, source)]
+    relevant = [r for r in relevant if in_source_scope(r, source)
+                and categories_overlap(r.applicable_categories, knowledge.get("applicable_categories"))]
     for row in relevant:
         owner = db.get(FeishuKnowledgeSource, row.feishu_source_id) if row.feishu_source_id else None
         if not owner or not owner.config.get("baseline_confirmed_at") or not owner.config.get("last_pull_complete"):
@@ -226,10 +240,16 @@ def match_ingestion(db, source, ingestion_id, *, max_chunks=None):
             raise ValueError("模型未给出有效命中和依据。")
         if result["relation"] in {"update", "supplement"} and result.get("target_id") not in matched:
             raise ValueError("模型修改目标不在有效命中中，未创建草稿。")
+        if is_aggregated_source(source) and result["relation"] in {"update", "supplement"}:
+            target = next(r for r in chunk if r.id == result["target_id"])
+            if category_keys(target.applicable_categories) != category_keys(knowledge.get("applicable_categories")):
+                result = {**result, "relation": "new", "target_id": None,
+                          "reason": result["reason"] + "；目标与候选适用品类不同，保留原知识并提交独立草稿"}
         # 最终答疑权限和范围由代码再次约束，防止把百晓生独有知识当作可复用。
         if result["relation"] == "covered":
             usable = [r for r in chunk if r.id in matched and
                       (r.feishu_metadata or {}).get("audience") in {"answer", "both"} and
+                      (not r.applicable_categories or category_keys(knowledge.get("applicable_categories")) <= category_keys(r.applicable_categories)) and
                       (not r.applicable_brands or scope_keys(r.applicable_brands, "brand") == scope_keys(knowledge.get("applicable_brands"), "brand")) and
                       (not r.applicable_models or scope_keys(r.applicable_models, "model") == scope_keys(knowledge.get("applicable_models"), "model")) and
                       (not r.applicable_scenes or set(r.applicable_scenes) == set(knowledge.get("scene_tags") or []))]
@@ -298,8 +318,10 @@ def match_ingestion(db, source, ingestion_id, *, max_chunks=None):
             "知识内容": decision.get("merged_content") if target else export_content(db, knowledge["content"]),
             "推荐回复": (decision.get("merged_reply") or (target.content or {}).get("recommended_reply", "")) if target else knowledge.get("recommended_reply", ""),
             "知识分类": category.name, "知识来源": "业务沉淀",
-            "适用范围": encode_scope(knowledge.get("applicable_brands"), knowledge.get("applicable_models"), knowledge.get("scene_tags")),
-            "适用类目": destination.product_name, "使用对象": "答疑",
+            "适用范围": encode_scope(knowledge.get("applicable_brands"), knowledge.get("applicable_models"), knowledge.get("scene_tags"),
+                                  categories=knowledge.get("applicable_categories") if is_aggregated_source(destination) else None),
+            "适用类目": "\n".join(aggregated_category_names(knowledge.get("applicable_categories"))) if is_aggregated_source(destination) else destination.product_name,
+            "使用对象": "答疑",
             "关联标准项": "\n".join(knowledge.get("related_standard_items") or []),
             "原文快照": export_content(db, target.content, knowledge_id=target.id) if target else json.dumps(
                 [{"id": r.id, "content": export_content(db, r.content, knowledge_id=r.id)} for r in relevant if r.id in decision["matched_ids"]],

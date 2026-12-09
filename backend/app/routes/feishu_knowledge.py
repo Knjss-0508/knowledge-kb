@@ -178,12 +178,16 @@ def save_source(
     if binding_changed and body.takeover_enabled:
         fail("来源绑定变化后需重新验证和初始化，暂不能同时开启接管。", status=409)
     data = body.model_dump()
-    duplicates = db.query(FeishuKnowledgeSource).filter(
+    duplicate_query = db.query(FeishuKnowledgeSource).filter(
         FeishuKnowledgeSource.id != source.id,
-        FeishuKnowledgeSource.product_name == body.product_name,
         FeishuKnowledgeSource.business_type == body.business_type,
-    ).all()
+    )
+    if body.business_type != "aggregated":
+        duplicate_query = duplicate_query.filter(FeishuKnowledgeSource.product_name == body.product_name)
+    duplicates = duplicate_query.all()
     if body.enabled and any((s.config or {}).get("enabled", True) for s in duplicates):
+        if body.business_type == "aggregated":
+            fail("聚合回收已有启用来源，请维护原来源；历史按品类来源需先停用并对账后再统一。", status=409)
         fail("相同品类和业务类型已有启用的来源，请维护原来源。", status=409)
     for key in ("name", "business_type", "product_name"):
         setattr(source, key, data.pop(key))
@@ -534,7 +538,7 @@ def import_snapshot(
     if confirmed_digest:
         fail("离线快照仅供只读对账。请执行正式库在线同步，以核验当前内容、身份、回填及索引。", "FEISHU_SNAPSHOT_READ_ONLY", 409)
     rows = read_formal_workbook(
-        file.file.read(MAX_IMPORT_FILE_BYTES + 1), source.config["formal_sheet"]
+        file.file.read(MAX_IMPORT_FILE_BYTES + 1), source.config["formal_sheet"], product_name=source.product_name,
     )
     plan = plan_snapshot(db, source, rows)
     public = {key: value for key, value in plan.items() if key != "operations"}
