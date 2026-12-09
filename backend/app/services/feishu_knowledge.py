@@ -52,7 +52,7 @@ def get_source(db: Session, source_id: str) -> FeishuKnowledgeSource:
     return source
 
 
-def read_formal_workbook(data: bytes, sheet_name: str, *, product_name="") -> list[dict[str, str]]:
+def read_formal_workbook(data: bytes, sheet_name: str, *, product_name="", extra_sheet_names=()) -> list[dict[str, str]]:
     if not data or len(data) > MAX_IMPORT_FILE_BYTES:
         fail("请选择不超过 5MB 的正式库 Excel 文件。")
     try:
@@ -60,6 +60,18 @@ def read_formal_workbook(data: bytes, sheet_name: str, *, product_name="") -> li
         book = load_workbook(BytesIO(data), read_only=True, data_only=False, keep_links=False)
     except Exception:
         fail("正式库 Excel 无法读取。")
+    try:
+        result = []
+        for name in (sheet_name, *extra_sheet_names):
+            result.extend(_read_formal_workbook_sheet(book, name, product_name=product_name))
+            if len(result) > 2000:
+                fail("本次全部正文工作表合计最多校验 2000 条正式知识，请按批次处理。")
+        return result
+    finally:
+        book.close()
+
+
+def _read_formal_workbook_sheet(book, sheet_name, *, product_name):
     try:
         if sheet_name not in book.sheetnames:
             fail(f"未找到正式工作表“{sheet_name}”。")
@@ -70,7 +82,7 @@ def read_formal_workbook(data: bytes, sheet_name: str, *, product_name="") -> li
         headers = [str(cell.value or "").strip() for cell in first]
         required = [h for h in FORMAL_HEADERS if h != "适用类目" or not product_name or "适用类目" in headers]
         if any(headers.count(h) != 1 for h in required):
-            fail("正式表必须包含且仅包含一列对应的 16 个模板字段，不能有重复表头。")
+            fail(f"“{sheet_name}”缺少融合正文必填字段或存在重复表头；机型配置和辅助工作表不使用此模板。")
         indexes = {h: headers.index(h) for h in required}
         for key_column in ("知识关联键", "正式知识键"):
             if key_column in headers:
@@ -95,19 +107,20 @@ def read_formal_workbook(data: bytes, sheet_name: str, *, product_name="") -> li
                 if len(values[label]) > 100_000:
                     fail(f"第 {row_number} 行“{label}”超过长度限制。")
             values["_row"] = str(row_number)
+            values["_sheet"] = sheet_name
             try:
                 result.append(normalize_source_fields(values, product_name=product_name))
             except FeishuSheetError as exc:
                 fail(f"第 {row_number} 行：{exc}")
         return result
-    finally:
-        book.close()
+    except FeishuSheetError as exc:
+        fail(str(exc))
 
 
 def plan_snapshot(db: Session, source, rows: list[dict[str, str]]) -> dict:
     categories = {c.name: c.id for c in db.query(Category).all()}
     category_ids = set(categories.values())
-    seen_keys, seen_ids = set(), set()
+    seen_keys, seen_ids, seen_bxs_ids = set(), set(), set()
     operations = []
     for fields in rows:
         try:
@@ -121,11 +134,14 @@ def plan_snapshot(db: Session, source, rows: list[dict[str, str]]) -> dict:
             fail(f"第 {row} 行新旧关联键不一致，请先对账。")
         if not key or len(key) > 256:
             fail(f"第 {row} 行需要“正式知识键”或已有“答疑中台知识ID”；不能按标题或行号定位。")
-        if key in seen_keys or (knowledge_id and knowledge_id in seen_ids):
-            fail(f"第 {row} 行的正式知识键或中台知识ID重复。")
+        bxs_id = fields.get("百晓生知识ID")
+        if key in seen_keys or (knowledge_id and knowledge_id in seen_ids) or (bxs_id and bxs_id in seen_bxs_ids):
+            fail(f"第 {row} 行的正式知识键、中台知识ID或百晓生知识ID重复。")
         seen_keys.add(key)
         if knowledge_id:
             seen_ids.add(knowledge_id)
+        if bxs_id:
+            seen_bxs_ids.add(bxs_id)
         linked = db.query(Knowledge).filter(
             Knowledge.feishu_source_id == source.id, Knowledge.feishu_record_key == key,
         ).with_for_update().first()
@@ -167,6 +183,7 @@ def plan_snapshot(db: Session, source, rows: list[dict[str, str]]) -> dict:
         unchanged = target is not None and old_fields == incoming
         operations.append({
             "row": int(row), "key": key, "knowledge_id": target.id if target else None,
+            "sheet": fields.get("_sheet"),
             "title": fields["主标题"], "action": "unchanged" if unchanged else ("update" if target else "create"),
             "base_version": knowledge_version(target) if target else "",
             "fields": incoming, "category_id": category, "knowledge_origin": origin, "status": state,

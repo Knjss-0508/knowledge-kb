@@ -14,7 +14,6 @@ from app.core.database import SessionLocal
 from app.models.feishu_knowledge import FeishuKnowledgeDraft, FeishuKnowledgeSource, FeishuSyncTask
 from app.models.knowledge import Knowledge
 from app.services.feishu_client import get_feishu_client
-from app.services.feishu_sheet import header_index, parse_formal_rows
 
 
 class TaskWaiting(RuntimeError):
@@ -89,20 +88,25 @@ def retry_task(db, task):
 
 
 def _backfill(db, source, task, client):
-    from app.services.feishu_sync import _formal_sheet, _read_rows, _write_formal_cell, FeishuSyncError
+    from app.services.feishu_sync import _write_formal_cell, FeishuSyncError
+    from app.services.feishu_formal_tables import read_formal_tables, table_rows, require_unique_identity
 
     item = db.get(Knowledge, task.payload["knowledge_id"])
     if item is None or item.feishu_source_id != source.id:
         raise FeishuSyncError("回填目标不存在或不属于该来源。")
-    token, sheet, _ = _formal_sheet(client, source)
-    raw = _read_rows(client, token, sheet)
-    indexes = header_index(raw[0], ["知识关联键", "答疑中台知识ID"])
-    rows = [r for r in parse_formal_rows(raw, product_name=source.product_name) if r["知识关联键"] == item.feishu_record_key]
+    tables = read_formal_tables(client, source)
+    all_rows = table_rows(tables)
+    require_unique_identity(all_rows)
+    rows = [r for r in all_rows if r["知识关联键"] == item.feishu_record_key]
     if len(rows) != 1 or rows[0]["答疑中台知识ID"] not in {"", item.id}:
         raise FeishuSyncError("回填目标重复、缺失或中台 ID 冲突，等待对账。")
+    table = next(table for table in tables if table["name"] == rows[0]["_sheet"])
+    token, sheet, indexes = table["token"], table["sheet"], table["indexes"]
     if rows[0]["答疑中台知识ID"] != item.id:
         _write_formal_cell(client, token, sheet, rows[0]["_row"], indexes["答疑中台知识ID"], item.id)
-    verified = [r for r in parse_formal_rows(_read_rows(client, token, sheet), product_name=source.product_name) if r["知识关联键"] == item.feishu_record_key]
+    verified_rows = table_rows(read_formal_tables(client, source))
+    require_unique_identity(verified_rows)
+    verified = [r for r in verified_rows if r["知识关联键"] == item.feishu_record_key]
     if len(verified) != 1 or verified[0]["答疑中台知识ID"] != item.id:
         raise FeishuSyncError("回填后读回不一致。")
     item.feishu_metadata = {**(item.feishu_metadata or {}), "backfill_status": "success"}

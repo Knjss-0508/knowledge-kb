@@ -2,11 +2,11 @@
 (function (global) {
   'use strict';
   var root = '/feishu-knowledge';
-  var sourceKeys = ['name','business_type','product_name','draft_url','draft_sheet','formal_url','formal_sheet',
+  var sourceKeys = ['name','business_type','product_name','draft_url','draft_sheet','formal_url','formal_sheet','nonstandard_sheet','inactive_sheet',
     'active_status','inactive_status','pending_status','approval_status','enabled','publish_enabled','takeover_enabled'];
   function freshSource() {
     return {id:'new',name:'',business_type:'self_operated',product_name:'',draft_url:'',draft_sheet:'Sheet1',
-      formal_url:'',formal_sheet:'标准内容',active_status:'生效中',inactive_status:'已停用',
+      formal_url:'',formal_sheet:'标准内容',nonstandard_sheet:'非标准内容',inactive_sheet:'',active_status:'生效中',inactive_status:'已停用',
       pending_status:'待审核',approval_status:'已审核',enabled:true,publish_enabled:false,takeover_enabled:false};
   }
   function validLink(url) {
@@ -43,7 +43,9 @@
           <p class="hint" v-if="state.config.business_type==='aggregated'">所有聚合品类共用【聚合回收】草稿和【聚合回收】知识库。每条知识的“适用范围”填写实际品类，如“洗衣机、空调”；多个品类也可换行填写。</p>
           <label>草稿箱电子表格链接<input class="inp" v-model="state.config.draft_url" placeholder="飞书 Wiki 或 Sheets 链接"></label>
           <label>正式库电子表格链接<input class="inp" v-model="state.config.formal_url" placeholder="飞书 Wiki 或 Sheets 链接"></label>
-          <div class="uk-pair"><label>草稿工作表<input class="inp" v-model="state.config.draft_sheet"></label><label>正式工作表<input class="inp" v-model="state.config.formal_sheet"></label></div>
+          <div class="uk-pair"><label>草稿工作表<input class="inp" v-model="state.config.draft_sheet"></label><label>标准内容工作表<input class="inp" v-model="state.config.formal_sheet"></label><label>非标准内容工作表（选填）<input class="inp" v-model="state.config.nonstandard_sheet" placeholder="非标准内容"></label><label>已禁用工作表（选填）<input class="inp" v-model="state.config.inactive_sheet" placeholder="留空则按正文生效状态管理"></label></div>
+          <p class="hint">草稿箱不按正式 Sheet 拆分，统一审核后再分流写入正式库。12 个自营品类均沿用百晓生对应品类的 Sheet 划分。新增总部标准进入标准内容，新增业务沉淀进入非标准内容；修订按关联键更新原 Sheet。个性化配置信息仍走专用同步，品牌ID、变更记录及各品类专属辅助表不被正文发布覆盖。旧单 Sheet 来源未配置非标准内容时保持原落点。</p>
+          <p class="hint">已有来源仅支持安全追加正文 Sheet：先停用来源、关闭接管和自动发布并保存，处理完在途任务；再填写新增 Sheet 并保存。之后重新验证、启用来源并完成初始化，才可恢复接管。不能移除或改名已绑定的 Sheet。</p>
           <details><summary>表格状态值</summary><div class="uk-pair"><label>待审核<input class="inp" v-model="state.config.pending_status"></label><label>已审核<input class="inp" v-model="state.config.approval_status"></label><label>生效<input class="inp" v-model="state.config.active_status"></label><label>停用<input class="inp" v-model="state.config.inactive_status"></label></div></details>
           <div class="uk-checks"><label><input type="checkbox" v-model="state.config.enabled">启用来源</label><label><input type="checkbox" v-model="state.config.publish_enabled">答疑后台自动发布</label><label><input type="checkbox" v-model="state.config.takeover_enabled">接管业务沉淀与维护入口</label></div>
           <p class="hint">接管前需完成存量初始化。自动发布开启时，此来源应只由答疑后台执行草稿转正式。</p>
@@ -79,7 +81,7 @@
         <p class="hint">包含当前有效且未变更的知识。正式内容有差异、身份不明或本地媒体未迁移时先阻止；待审核记录单独列出，不直接当成正式知识。</p>
         <template v-if="state.baseline"><div class="uk-notice">有效知识 {{state.baseline.total}} 条 · 待审核 {{state.baseline.pending_total}} 条 · 阻塞 {{state.baseline.blockers.length}} 项</div>
           <p class="uk-error" v-for="error in state.baseline.blockers" :key="error">{{error}}</p>
-          <div class="uk-manifest"><table class="review-table"><thead><tr><th>ID</th><th>标题</th><th>计划动作</th><th>待处理</th></tr></thead><tbody><tr v-for="r in state.baseline.records" :key="r.id"><td>{{r.id}}</td><td>{{r.title}}</td><td>{{ ({append:'补齐正式库',existing:'核对现有绑定',shared:'复用已绑定来源'})[r.action] || r.action }}</td><td>{{(r.blockers || []).join('；') || '—'}}</td></tr></tbody></table></div>
+          <div class="uk-manifest"><table class="review-table"><thead><tr><th>ID</th><th>标题</th><th>正式 Sheet</th><th>计划动作</th><th>待处理</th></tr></thead><tbody><tr v-for="r in state.baseline.records" :key="r.id"><td>{{r.id}}</td><td>{{r.title}}</td><td>{{r.sheet || '复用所属来源'}}</td><td>{{ ({append:'补齐正式库',existing:'核对现有绑定',shared:'复用已绑定来源'})[r.action] || r.action }}</td><td>{{(r.blockers || []).join('；') || '—'}}</td></tr></tbody></table></div>
           <button class="btn bp" @click="$emit('confirm-baseline')" :disabled="state.loading || !state.baseline.ready">确认此清单并排队初始化</button>
           <div class="uk-manifest" v-if="state.baseline.pending.length"><table class="review-table"><thead><tr><th>选择</th><th>原 ID</th><th>标题</th><th>原状态</th><th>处理说明</th></tr></thead><tbody><tr v-for="r in state.baseline.pending" :key="r.id"><td><input type="checkbox" :value="r.id" v-model="state.pendingIds"></td><td>{{r.id}}</td><td>{{r.title}}</td><td>{{r.status}}</td><td>{{r.disposition}}</td></tr></tbody></table><button class="btn bd" @click="$emit('transfer-pending')" :disabled="!state.pendingIds.length || state.loading">所选记录转飞书待审核草稿</button></div>
         </template>
@@ -111,7 +113,7 @@
         </template>
         <template v-else-if="detail.type==='task'"><dl class="uk-fields"><dt>处理环节</dt><dd>{{detail.item.task_label}}</dd><dt>尝试次数</dt><dd>{{detail.item.attempt_count}}</dd><dt>目标关联键 / 草稿</dt><dd>{{detail.item.target_key}} / {{detail.item.draft_id || '—'}}</dd><dt>执行错误 / 等待原因</dt><dd>{{detail.item.last_error || '无'}}</dd><dt>下次尝试</dt><dd>{{detail.item.next_attempt_at || '—'}}</dd></dl></template>
         <template v-else><div class="uk-notice">正式内容在飞书维护，中台保存同步正文与检索索引。</div>
-          <dl class="uk-fields"><dt>知识关联键</dt><dd>{{(detail.item.feishu || {}).record_key}}</dd><dt>当前内容版本</dt><dd>{{(detail.item.feishu || {}).version || '—'}}<div class="hint">修订草稿以此版本作为基准；正式表无需增加“基准版本”列。</div></dd><dt>来源 / 版本</dt><dd>{{(detail.item.feishu || {}).source_name}} / {{(detail.item.feishu || {}).source_version || '按内容变化同步'}}</dd><dt>ID 回填</dt><dd>{{label((detail.item.feishu || {}).backfill_status)}}</dd><dt>检索索引</dt><dd>{{label(detail.item.vector_status)}}</dd></dl>
+          <dl class="uk-fields"><dt>知识关联键</dt><dd>{{(detail.item.feishu || {}).record_key}}</dd><dt>所属正式 Sheet</dt><dd>{{(detail.item.feishu || {}).formal_sheet || '同步后显示'}}</dd><dt>当前内容版本</dt><dd>{{(detail.item.feishu || {}).version || '—'}}<div class="hint">修订草稿以此版本作为基准；正式表无需增加“基准版本”列。</div></dd><dt>来源 / 版本</dt><dd>{{(detail.item.feishu || {}).source_name}} / {{(detail.item.feishu || {}).source_version || '按内容变化同步'}}</dd><dt>ID 回填</dt><dd>{{label((detail.item.feishu || {}).backfill_status)}}</dd><dt>检索索引</dt><dd>{{label(detail.item.vector_status)}}</dd></dl>
           <h4>知识内容</h4><div v-for="(b,n) in content()" :key="n"><p v-if="b.type==='text'" class="uk-content">{{b.value || b.text}}</p><img v-else-if="b.type==='image' && mediaUrl(b)" :src="mediaUrl(b)" :alt="b.alt || ''" class="uk-media"><video v-else-if="b.type==='video' && mediaUrl(b)" :src="mediaUrl(b)" controls class="uk-media"></video></div>
           <h4>推荐回复</h4><blockquote>{{(detail.item.content || {}).recommended_reply || '—'}}</blockquote>
           <details><summary>正式业务字段与品类</summary><dl class="uk-fields"><template v-for="h in formalFields" :key="h"><dt>{{h}}</dt><dd>{{text(((detail.item.feishu || {}).fields || {})[h])}}</dd></template></dl></details>
@@ -201,7 +203,7 @@
           }catch(e){this.feishu.error=e.message;}
         },
         openFeishuAccess:async function(){this.view='feishuAccess';await this.loadFeishuSources();if(this.feishu.sources.length)this.selectFeishuSource(this.feishuSource());await this.loadFeishuSchedule();},
-        selectFeishuSource:function(source){this.feishu.sourceId=source.id;this.feishu.config=Object.assign(freshSource(),source);this.feishu.baseline=null;this.feishu.pendingIds=[];this.feishu.discovery=null;},
+        selectFeishuSource:function(source){this.feishu.sourceId=source.id;this.feishu.config=Object.assign(freshSource(),{nonstandard_sheet:'',inactive_sheet:''},source);this.feishu.baseline=null;this.feishu.pendingIds=[];this.feishu.discovery=null;},
         newFeishuSource:function(){this.feishu.config=freshSource();this.feishu.baseline=null;this.feishu.discovery=null;},
         saveFeishuSource:async function(){
           await this.ukWork(async()=>{

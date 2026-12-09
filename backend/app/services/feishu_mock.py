@@ -40,11 +40,12 @@ class MockFeishuClient:
         sheet_id = _sheet_id(sheet_name)
         key = (token, sheet_id)
         if key not in self.books:
-            if sheet_name == "标准内容":
+            if sheet_name in {"标准内容", "非标准内容", "已禁用"}:
                 self.books[key] = [
                     [*FORMAL_HEADERS, settings.FEISHU_CORRELATION_KEY_COLUMN],
-                    self._demo_formal_row(),
                 ]
+                if sheet_name == "标准内容":
+                    self.books[key].append(self._demo_formal_row())
             else:
                 self.books[key] = [
                     [*DRAFT_HEADERS, settings.FEISHU_CORRELATION_KEY_COLUMN,

@@ -21,6 +21,8 @@ class FeishuSourceWrite(BaseModel):
     draft_sheet: str = Field(default="Sheet1", min_length=1, max_length=128)
     formal_url: str = Field(max_length=2048)
     formal_sheet: str = Field(default="标准内容", min_length=1, max_length=128)
+    nonstandard_sheet: str = Field(default="", max_length=128)
+    inactive_sheet: str = Field(default="", max_length=128)
     active_status: str = Field(default="生效中", min_length=1, max_length=32)
     inactive_status: str = Field(default="已停用", min_length=1, max_length=32)
     pending_status: str = Field(default="待审核", min_length=1, max_length=32)
@@ -47,6 +49,12 @@ class FeishuSourceWrite(BaseModel):
 
     @model_validator(mode="after")
     def distinct_states(self):
+        names = [self.formal_sheet, self.nonstandard_sheet, self.inactive_sheet]
+        names = [name for name in names if name]
+        if len(names) != len(set(names)):
+            raise ValueError("标准、非标准、已禁用工作表不能重复绑定")
+        if set(names) & {"个性化配置信息", "机型配置信息", "品牌ID", "变更记录", "基本定义"}:
+            raise ValueError("机型配置、字典及辅助工作表不能作为知识正文工作表")
         if self.enabled and self.business_type == "aggregated" and self.product_name != AGGREGATED_PRODUCT_NAME:
             raise ValueError("所有聚合品类共用一个来源，来源品类请填写“聚合回收”，实际品类写在表内“适用范围”。")
         if self.enabled and self.business_type == "self_operated" and business_type_for_products([self.product_name]) != "self_operated":

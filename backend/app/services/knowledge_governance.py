@@ -88,6 +88,7 @@ def feishu_response(item) -> dict | None:
         "formal_url": data.get("formal_url", ""),
         "draft_url": data.get("draft_url", ""),
         "source_name": data.get("source_name", ""),
+        "formal_sheet": data.get("formal_sheet", ""),
         "source_version": data.get("source_version", ""),
         "synced_at": data.get("synced_at"),
         "version": knowledge_version(item),

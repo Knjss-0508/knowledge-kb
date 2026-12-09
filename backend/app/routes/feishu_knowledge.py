@@ -150,6 +150,7 @@ def save_source(
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("account:manage")),
 ):
+    expanding_sheets = False
     if source_id != "new":
         source = get_source(db, source_id)
         if (
@@ -168,12 +169,28 @@ def save_source(
                     "该来源已有知识或草稿，绑定配置不能直接更改；请建立新来源并先对账。",
                     status=409,
                 )
+            if any((current.get(k) or "") != getattr(body, k) for k in ("nonstandard_sheet", "inactive_sheet")):
+                expanding_sheets = all(
+                    not current.get(k) or current[k] == getattr(body, k)
+                    for k in ("nonstandard_sheet", "inactive_sheet")
+                )
+                if not expanding_sheets:
+                    fail("已绑定的正文工作表不能移除或改名，请先完成专项对账。", status=409)
+                if (current.get("enabled", True) or current.get("takeover_enabled") or current.get("publish_enabled")
+                        or body.enabled or body.takeover_enabled or body.publish_enabled):
+                    fail("扩展正文工作表前，请先停用来源、关闭接管和自动发布并保存；扩展时保持关闭，随后重新验证和初始化。", status=409)
+                if db.query(FeishuSyncTask.id).filter(
+                    FeishuSyncTask.source_id == source_id,
+                    FeishuSyncTask.status.in_(["queued", "retry", "running"]),
+                ).first():
+                    fail("来源仍有在途同步任务，请先完成或处理这些任务后再扩展工作表。", status=409)
     else:
         source = FeishuKnowledgeSource(id="fss-" + uuid.uuid4().hex)
     was_taken_over = bool((source.config or {}).get("takeover_enabled"))
     binding_changed = bool(source.config) and (
         source.business_type != body.business_type or source.product_name != body.product_name
         or any(source.config.get(k) != getattr(body, k) for k in ("formal_url", "formal_sheet", "draft_url", "draft_sheet"))
+        or any((source.config.get(k) or "") != getattr(body, k) for k in ("nonstandard_sheet", "inactive_sheet"))
     )
     if binding_changed and body.takeover_enabled:
         fail("来源绑定变化后需重新验证和初始化，暂不能同时开启接管。", status=409)
@@ -202,10 +219,15 @@ def save_source(
         except (ValueError, RuntimeError) as exc:
             fail(str(exc), status=409)
     if binding_changed:
+        preserved_bindings = {
+            k: v for k, v in source.config.items()
+            if k in {"formal_token", "formal_sheet_id", "formal_bindings", "draft_token", "draft_sheet_id"}
+        } if expanding_sheets else {}
         source.config = {k: v for k, v in source.config.items()
                          if k not in {"verified_at", "formal_token", "formal_sheet_id", "draft_token", "draft_sheet_id",
                                       "baseline_confirmed_at", "baseline_digest", "baseline_status", "baseline_task_id",
-                                      "baseline_reserved_keys", "last_pull_complete", "last_pull_rows"}}
+                                      "baseline_reserved_keys", "last_pull_complete", "last_pull_rows", "formal_bindings"}}
+        source.config = {**source.config, **preserved_bindings}
     source.config = {**(source.config or {}), **data}
     source.updated_by = user.username
     source.updated_at = datetime.utcnow()
@@ -227,26 +249,31 @@ def save_source(
 
 @router.post("/sources/{source_id}/verify")
 def verify_source(source_id: str, db: Session = Depends(get_db), user=Depends(require_permission("account:manage"))):
-    from app.services.feishu_sync import _formal_sheet, _draft_sheet, _read_rows
-    from app.services.feishu_sheet import parse_formal_rows, parse_draft_rows
+    from app.services.feishu_sync import _draft_sheet, _read_rows
+    from app.services.feishu_formal_tables import read_formal_tables, table_rows, require_unique_identity
+    from app.services.feishu_sheet import parse_draft_rows
     source = get_source(db, source_id)
     try:
         client = get_feishu_client()
-        formal_token, formal_sheet, _ = _formal_sheet(client, source)
+        tables = read_formal_tables(client, source)
+        formal = table_rows(tables)
+        require_unique_identity(formal)
+        formal_token, formal_sheet = tables[0]["token"], tables[0]["sheet"]
         draft_token, draft_sheet, _ = _draft_sheet(client, source)
-        formal_raw, draft_raw = _read_rows(client, formal_token, formal_sheet), _read_rows(client, draft_token, draft_sheet)
-        if not formal_raw or not draft_raw:
+        draft_raw = _read_rows(client, draft_token, draft_sheet)
+        if not draft_raw:
             raise FeishuSheetError("工作表为空，请先填写业务表头和技术列。")
-        formal = parse_formal_rows(formal_raw, product_name=source.product_name)
         drafts = parse_draft_rows(draft_raw, product_name=source.product_name)
         source.config = {
             **source.config, "verified_at": datetime.utcnow().isoformat() + "Z",
             "formal_token": formal_token, "formal_sheet_id": formal_sheet,
+            "formal_bindings": {t["name"]: {"token": t["token"], "sheet_id": t["sheet"]} for t in tables},
             "draft_token": draft_token, "draft_sheet_id": draft_sheet,
             "write_permission": "pending_first_verified_write",
         }
         db.commit()
         return {"read_verified": True, "write_verified": False, "formal_rows": len(formal), "draft_rows": len(drafts),
+                "formal_sheets": [{"name": t["name"], "role": t["role"], "rows": len(t["rows"])} for t in tables],
                 "message": "表格与表头读取验证通过；写权限由首次受控投递、发布及回填的回读结果确认。"}
     except Exception as exc:
         db.rollback()
@@ -539,11 +566,12 @@ def import_snapshot(
         fail("离线快照仅供只读对账。请执行正式库在线同步，以核验当前内容、身份、回填及索引。", "FEISHU_SNAPSHOT_READ_ONLY", 409)
     rows = read_formal_workbook(
         file.file.read(MAX_IMPORT_FILE_BYTES + 1), source.config["formal_sheet"], product_name=source.product_name,
+        extra_sheet_names=[source.config[k] for k in ("nonstandard_sheet", "inactive_sheet") if source.config.get(k)],
     )
     plan = plan_snapshot(db, source, rows)
     public = {key: value for key, value in plan.items() if key != "operations"}
     public["rows"] = [
-        {k: operation[k] for k in ("row", "key", "knowledge_id", "title", "action")}
+        {k: operation[k] for k in ("sheet", "row", "key", "knowledge_id", "title", "action")}
         for operation in plan["operations"]
     ]
     return {**public, "applied": False, "read_only": True,
