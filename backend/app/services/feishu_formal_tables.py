@@ -1,4 +1,4 @@
-"""正式库正文工作表集合；辅助表和各品类机型配置不参与正文发布。"""
+"""统一正文主表与历史对账表；辅助表和机型配置不参与正文发布。"""
 
 from collections import Counter
 
@@ -7,8 +7,8 @@ from app.services.feishu_sheet import FeishuSheetError, cell_text, formal_header
 
 
 def formal_sheet_specs(config: dict) -> list[tuple[str, str]]:
-    specs = [(config.get("formal_sheet") or "标准内容", "standard")]
-    for key, role in (("nonstandard_sheet", "business"), ("inactive_sheet", "inactive")):
+    specs = [(config.get("formal_sheet") or "知识库主表", "main")]
+    for key, role in (("nonstandard_sheet", "legacy"), ("inactive_sheet", "inactive")):
         if config.get(key):
             specs.append((config[key], role))
     return specs
@@ -54,6 +54,5 @@ def require_unique_identity(rows: list[dict]) -> None:
 
 def publication_table(tables: list[dict], fields: dict) -> dict:
     if fields.get("知识来源") not in {"总部标准", "业务沉淀"}:
-        raise FeishuSheetError("发布前必须明确知识来源为总部标准或业务沉淀，不能猜测正式工作表。")
-    role = "business" if fields.get("知识来源") == "业务沉淀" else "standard"
-    return next((table for table in tables if table["role"] == role), tables[0])
+        raise FeishuSheetError("知识来源必须明确填写总部标准或业务沉淀，两类正文均写入知识库主表。")
+    return next(table for table in tables if table["role"] == "main")

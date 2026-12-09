@@ -6,7 +6,7 @@
     'active_status','inactive_status','pending_status','approval_status','enabled','publish_enabled','takeover_enabled'];
   function freshSource() {
     return {id:'new',name:'',business_type:'self_operated',product_name:'',draft_url:'',draft_sheet:'Sheet1',
-      formal_url:'',formal_sheet:'标准内容',nonstandard_sheet:'非标准内容',inactive_sheet:'',active_status:'生效中',inactive_status:'已停用',
+      formal_url:'',formal_sheet:'知识库主表',nonstandard_sheet:'',inactive_sheet:'',active_status:'生效中',inactive_status:'已停用',
       pending_status:'待审核',approval_status:'已审核',enabled:true,publish_enabled:false,takeover_enabled:false};
   }
   function validLink(url) {
@@ -43,9 +43,10 @@
           <p class="hint" v-if="state.config.business_type==='aggregated'">所有聚合品类共用【聚合回收】草稿和【聚合回收】知识库。每条知识的“适用范围”填写实际品类，如“洗衣机、空调”；多个品类也可换行填写。</p>
           <label>草稿箱电子表格链接<input class="inp" v-model="state.config.draft_url" placeholder="飞书 Wiki 或 Sheets 链接"></label>
           <label>正式库电子表格链接<input class="inp" v-model="state.config.formal_url" placeholder="飞书 Wiki 或 Sheets 链接"></label>
-          <div class="uk-pair"><label>草稿工作表<input class="inp" v-model="state.config.draft_sheet"></label><label>标准内容工作表<input class="inp" v-model="state.config.formal_sheet"></label><label>非标准内容工作表（选填）<input class="inp" v-model="state.config.nonstandard_sheet" placeholder="非标准内容"></label><label>已禁用工作表（选填）<input class="inp" v-model="state.config.inactive_sheet" placeholder="留空则按正文生效状态管理"></label></div>
-          <p class="hint">草稿箱不按正式 Sheet 拆分，统一审核后再分流写入正式库。12 个自营品类均沿用百晓生对应品类的 Sheet 划分。新增总部标准进入标准内容，新增业务沉淀进入非标准内容；修订按关联键更新原 Sheet。个性化配置信息仍走专用同步，品牌ID、变更记录及各品类专属辅助表不被正文发布覆盖。旧单 Sheet 来源未配置非标准内容时保持原落点。</p>
-          <p class="hint">已有来源仅支持安全追加正文 Sheet：先停用来源、关闭接管和自动发布并保存，处理完在途任务；再填写新增 Sheet 并保存。之后重新验证、启用来源并完成初始化，才可恢复接管。不能移除或改名已绑定的 Sheet。</p>
+          <div class="uk-pair"><label>草稿工作表<input class="inp" v-model="state.config.draft_sheet"></label><label>知识正文主表<input class="inp" v-model="state.config.formal_sheet" placeholder="知识库主表"></label><label>已禁用工作表（选填）<input class="inp" v-model="state.config.inactive_sheet" placeholder="留空则按正文生效状态管理"></label></div>
+          <p class="hint">草稿箱不按正式 Sheet 拆分，统一审核后，总部标准和业务沉淀均写入“知识库主表”，通过“知识来源”字段区分。12 个自营品类分别使用各自的主表；聚合回收共用主表，适用范围填写实际品类。其他 Sheet 沿用百晓生对应品类的结构，个性化配置信息走专用同步，品牌ID、变更记录及专属辅助表保持原结构。</p>
+          <p class="hint">已有来源改主表名称：先停用来源、关闭接管和自动发布并保存，处理完在途任务；在飞书将原物理 Sheet 改名为“知识库主表”，再修改这里的名称。保存时核对原 Sheet 身份，重新验证、启用来源并完成初始化后恢复接管。</p>
+          <p class="hint" v-if="state.config.nonstandard_sheet">历史正文表：{{state.config.nonstandard_sheet}}（仅同步对账，新增和修订统一使用主表）。请在飞书保留关联键和知识 ID，将历史记录移入主表；历史表清空并停用来源后，可取消绑定。<button class="btn bd" @click="state.config.nonstandard_sheet=''">合并后取消历史表绑定</button></p>
           <details><summary>表格状态值</summary><div class="uk-pair"><label>待审核<input class="inp" v-model="state.config.pending_status"></label><label>已审核<input class="inp" v-model="state.config.approval_status"></label><label>生效<input class="inp" v-model="state.config.active_status"></label><label>停用<input class="inp" v-model="state.config.inactive_status"></label></div></details>
           <div class="uk-checks"><label><input type="checkbox" v-model="state.config.enabled">启用来源</label><label><input type="checkbox" v-model="state.config.publish_enabled">答疑后台自动发布</label><label><input type="checkbox" v-model="state.config.takeover_enabled">接管业务沉淀与维护入口</label></div>
           <p class="hint">接管前需完成存量初始化。自动发布开启时，此来源应只由答疑后台执行草稿转正式。</p>

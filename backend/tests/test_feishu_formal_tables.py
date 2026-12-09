@@ -1,4 +1,4 @@
-"""草稿集中审核，正式库多 Sheet 分流；所有外部读写均为隔离假表。"""
+"""草稿集中审核，两类正文共用主表，历史表仅对账；所有外部读写均为隔离假表。"""
 
 from io import BytesIO
 import unittest
@@ -29,8 +29,8 @@ class FeishuFormalTablesTests(unittest.TestCase):
         self.fixture.setUp()
         self.addCleanup(self.fixture.tearDown)
         self.db, self.source, self.fake = self.fixture.db, self.fixture.source, self.fixture.fake
-        self.source.config = {**self.source.config, "nonstandard_sheet": "非标准内容", "inactive_sheet": "已禁用"}
-        self.sheet_ids = {"标准内容": "formal-sheet", "非标准内容": "business-sheet", "已禁用": "inactive-sheet"}
+        self.source.config = {**self.source.config, "formal_sheet": "知识库主表", "nonstandard_sheet": "非标准内容", "inactive_sheet": "已禁用"}
+        self.sheet_ids = {"知识库主表": "formal-sheet", "非标准内容": "business-sheet", "已禁用": "inactive-sheet"}
         original_resolve = self.fake.resolve_wiki_sheet
 
         def resolve(url, name):
@@ -60,7 +60,7 @@ class FeishuFormalTablesTests(unittest.TestCase):
                        "百晓生知识ID": "B-business", "知识关联键": "K-business"})
         self.fake.seed(("formal-token", "business-sheet"), [raw[0], [fields.get(h, "") for h in raw[0]]])
 
-    def test_one_draft_sheet_routes_two_approved_origins_and_keeps_auxiliary(self):
+    def test_one_draft_sheet_publishes_both_origins_to_main_and_keeps_auxiliary(self):
         before = self.fake.rows(("formal-token", "formal-sheet"))
         business = self.fixture.safety.create(主标题="业务新增")
         standard = self.fixture.safety.create(主标题="标准新增", 知识来源="总部标准")
@@ -72,20 +72,24 @@ class FeishuFormalTablesTests(unittest.TestCase):
         for draft in (business, standard):
             result = self.fixture.safety.approve(draft)
             self.assertEqual(result["counts"]["published"], 1, result)
-        self.assertEqual([r["主标题"] for r in self.rows("非标准内容")], ["业务新增"])
-        self.assertIn("标准新增", [r["主标题"] for r in self.rows("标准内容")])
-        self.assertTrue(self.rows("非标准内容")[0]["答疑中台知识ID"])
+        self.assertEqual(self.rows("非标准内容"), [])
+        rows = {r["主标题"]: r for r in self.rows("知识库主表")}
+        for title, origin in (("业务新增", "业务沉淀"), ("标准新增", "总部标准")):
+            self.assertEqual(rows[title]["知识来源"], origin)
+            self.assertTrue(rows[title]["答疑中台知识ID"])
+        self.assertEqual(self.db.query(Knowledge).count(), 2)
         for key, rows in self.auxiliary.items():
             self.assertEqual(self.fake.rows(key), rows)
         self.assertTrue(all(call[1] not in {"model-config", "brand-ids", "category-special"}
                             for call in self.fake.write_calls))
 
-    def test_routing_uses_approved_origin_not_original_generation(self):
+    def test_approved_origin_changes_field_without_changing_main_destination(self):
         draft = self.fixture.safety.create(主标题="人工确认标准")
         result = self.fixture.safety.approve(draft, 知识来源="总部标准")
         self.assertEqual(result["counts"]["published"], 1, result)
         self.assertEqual(draft.fields["知识来源"], "业务沉淀")
-        self.assertIn(draft.correlation_key, [r["知识关联键"] for r in self.rows("标准内容")])
+        self.assertIn(draft.correlation_key, [r["知识关联键"] for r in self.rows("知识库主表")])
+        self.assertEqual(self.rows("知识库主表")[-1]["知识来源"], "总部标准")
         self.assertEqual(self.rows("非标准内容"), [])
 
     def test_revision_stays_in_original_sheet_even_when_origin_is_business(self):
@@ -95,7 +99,7 @@ class FeishuFormalTablesTests(unittest.TestCase):
         draft = self.fixture.safety.create(target)
         result = self.fixture.safety.approve(draft, 知识内容="人工修订正文")
         self.assertEqual(result["counts"]["published"], 1, result)
-        row = self.rows("标准内容")[0]
+        row = self.rows("知识库主表")[0]
         self.assertEqual((row["知识关联键"], row["答疑中台知识ID"]), (key, item_id))
         self.assertEqual(row["知识内容"], "人工修订正文")
         self.assertEqual(self.rows("非标准内容"), [])
@@ -119,6 +123,19 @@ class FeishuFormalTablesTests(unittest.TestCase):
         self.assertEqual(self.db.query(FeishuKnowledgeDraft).count(), 0)
         self.assertTrue(self.source.config["last_pull_complete"])
 
+    def test_legacy_revision_is_blocked_until_original_record_moves_to_main(self):
+        self.seed_business()
+        self.assertFalse(self.fixture.import_formal()["errors"])
+        target = self.db.query(Knowledge).filter_by(title="正式业务知识").one()
+        draft = self.fixture.safety.create(target)
+        self.fake.write_calls.clear()
+        result = self.fixture.safety.approve(draft)
+        self.assertEqual(result["counts"]["published"], 0, result)
+        self.assertIn("历史正文表", "；".join(result["errors"]))
+        self.assertFalse(any(call[0] == "formal-token" for call in self.fake.write_calls))
+        self.assertEqual(self.rows("非标准内容")[0]["答疑中台知识ID"], target.id)
+        self.assertEqual(self.db.query(Knowledge).count(), 2)
+
     def test_revision_and_backfill_relocate_after_human_moves_and_sorts_rows(self):
         self.seed_business()
         self.assertFalse(self.fixture.import_formal()["errors"])
@@ -135,7 +152,7 @@ class FeishuFormalTablesTests(unittest.TestCase):
         _backfill(self.db, self.source, task, self.fake)
         result = self.fixture.safety.approve(draft)
         self.assertEqual(result["counts"]["published"], 1, result)
-        self.assertEqual(target.feishu_metadata["formal_sheet"], "标准内容")
+        self.assertEqual(target.feishu_metadata["formal_sheet"], "知识库主表")
         self.assertEqual(self.rows("非标准内容"), [])
         self.assertEqual(self.db.query(Knowledge).count(), 2)
 
@@ -212,11 +229,12 @@ class FeishuFormalTablesTests(unittest.TestCase):
         self.db.flush()
         manifest = preview_baseline(self.db, self.source, client=self.fake)
         self.assertTrue(manifest["ready"], manifest)
-        self.assertEqual(manifest["records"][0]["sheet"], "非标准内容")
+        self.assertEqual(manifest["records"][0]["sheet"], "知识库主表")
         payload = {"manifest": manifest, "digest": manifest["digest"], "actor": "tester"}
         apply_baseline(self.db, self.source, payload, client=self.fake)
-        self.assertEqual(self.rows("非标准内容")[0]["答疑中台知识ID"], local.id)
-        self.assertEqual(local.feishu_metadata["formal_sheet"], "非标准内容")
+        self.assertEqual(self.rows("知识库主表")[-1]["答疑中台知识ID"], local.id)
+        self.assertEqual(self.rows("非标准内容"), [])
+        self.assertEqual(local.feishu_metadata["formal_sheet"], "知识库主表")
         self.assertFalse(local.feishu_metadata["remote_missing"])
 
     def test_confirmed_baseline_rejects_drift_in_other_sheet_before_writes(self):
@@ -239,11 +257,12 @@ class FeishuFormalTablesTests(unittest.TestCase):
             execute_task(self.db, task, client=self.fake)
         execute_task(self.db, task, client=self.fake)
         execute_task(self.db, task, client=self.fake)
-        self.assertEqual(len(self.rows("非标准内容")), 1)
+        self.assertEqual(len(self.rows("知识库主表")), 2)
+        self.assertEqual(self.rows("非标准内容"), [])
         pull = self.db.query(FeishuSyncTask).filter_by(task_type="pull", draft_id=draft.id).one()
         execute_task(self.db, pull, client=self.fake)
         item = self.db.query(Knowledge).filter_by(feishu_record_key=draft.correlation_key).one()
-        self.assertEqual(item.feishu_metadata["formal_sheet"], "非标准内容")
+        self.assertEqual(item.feishu_metadata["formal_sheet"], "知识库主表")
 
     def test_partial_publish_cannot_resume_in_a_different_sheet(self):
         draft = self.fixture.safety.create()
@@ -256,11 +275,11 @@ class FeishuFormalTablesTests(unittest.TestCase):
         sync._publish_to_formal(self.db, self.source, draft, client=self.fake, actor="tester", defer_sync=True)
         business = self.fake.rows(("formal-token", "business-sheet"))
         standard = self.fake.rows(("formal-token", "formal-sheet"))
-        standard.append(business.pop())
+        business.append(standard.pop())
         self.fake.seed(("formal-token", "formal-sheet"), standard)
         self.fake.seed(("formal-token", "business-sheet"), business)
         self.fake.write_calls.clear()
-        with self.assertRaisesRegex(sync.FeishuSyncError, "目标 Sheet 发生变化"):
+        with self.assertRaisesRegex(sync.FeishuSyncError, "历史正文表"):
             sync._publish_to_formal(self.db, self.source, draft, client=self.fake, actor="tester", defer_sync=True)
         self.assertEqual(self.fake.write_calls, [])
 
@@ -275,11 +294,11 @@ class FeishuFormalTablesTests(unittest.TestCase):
         book.create_sheet("个性化配置信息").append(["型号", "该品类专属字段"])
         stream = BytesIO()
         book.save(stream)
-        rows = read_formal_workbook(stream.getvalue(), "标准内容", product_name="手机",
+        rows = read_formal_workbook(stream.getvalue(), "知识库主表", product_name="手机",
                                     extra_sheet_names=["非标准内容", "已禁用"])
-        self.assertEqual({r["_sheet"] for r in rows}, {"标准内容", "非标准内容"})
+        self.assertEqual({r["_sheet"] for r in rows}, {"知识库主表", "非标准内容"})
         with self.assertRaises(HTTPException):
-            read_formal_workbook(stream.getvalue(), "标准内容", extra_sheet_names=["不存在"])
+            read_formal_workbook(stream.getvalue(), "知识库主表", extra_sheet_names=["不存在"])
         rows[0]["知识关联键"] = rows[1]["知识关联键"]
         with self.assertRaises(HTTPException):
             plan_snapshot(self.db, self.source, rows)
@@ -301,10 +320,17 @@ class FeishuFormalTablesTests(unittest.TestCase):
 
 
 class FeishuFormalSheetSchemaTests(unittest.TestCase):
+    def test_default_main_sheet_unifies_both_knowledge_origins(self):
+        body = dict(name="手机来源", business_type="self_operated", product_name="手机",
+                    draft_url="https://x.feishu.cn/wiki/draft", formal_url="https://x.feishu.cn/wiki/formal")
+        source = FeishuSourceWrite(**body)
+        self.assertEqual(source.formal_sheet, "知识库主表")
+        self.assertEqual(source.nonstandard_sheet, "")
+
     def test_duplicate_and_auxiliary_destinations_are_rejected(self):
         body = dict(name="手机来源", business_type="self_operated", product_name="手机",
                     draft_url="https://x.feishu.cn/wiki/draft", formal_url="https://x.feishu.cn/wiki/formal")
-        for fields in ({"nonstandard_sheet": "标准内容"}, {"formal_sheet": "个性化配置信息"},
+        for fields in ({"nonstandard_sheet": "知识库主表"}, {"formal_sheet": "个性化配置信息"},
                        {"nonstandard_sheet": "品牌ID"}, {"inactive_sheet": "变更记录"}):
             with self.subTest(fields=fields), self.assertRaises(ValidationError):
                 FeishuSourceWrite(**body, **fields)

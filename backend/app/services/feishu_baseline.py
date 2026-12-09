@@ -186,6 +186,8 @@ def preview_baseline(db, source, *, client):
                  if matches else publication_table(tables, fields))
         indexes = table["indexes"]
         errors = media_blockers(item.content, db, item.id)
+        if table["role"] == "legacy":
+            errors.append("知识仍在历史正文表，请保留关联键和 ID，将原记录移入知识库主表后重新对账")
         if (not item.applicable_categories
                 or any(not isinstance(value, str) for value in item.applicable_categories)):
             errors.append("通用或结构化适用类目无法自动无损初始化，请先人工对账确认范围")

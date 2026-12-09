@@ -64,16 +64,18 @@ def test_formal_sheet_configuration_keeps_single_draft_and_legacy_binding() -> N
     assert "草稿箱不按正式 Sheet 拆分" in UNIFIED_SCRIPT
     assert "所属正式 Sheet" in UNIFIED_SCRIPT
     assert "(detail.item.feishu || {}).formal_sheet" in UNIFIED_SCRIPT
-    assert 'v-model="state.config.nonstandard_sheet"' in UNIFIED_SCRIPT
+    assert 'v-model="state.config.nonstandard_sheet"' not in UNIFIED_SCRIPT
     assert 'v-model="state.config.inactive_sheet"' in UNIFIED_SCRIPT
     _run_frontend_behavior(
         r"""
 vm.feishu = {config: null};
 vm.newFeishuSource();
 assert(vm.feishu.config.draft_sheet === 'Sheet1', 'new source keeps one draft sheet');
-assert(vm.feishu.config.nonstandard_sheet === '非标准内容', 'new source offers formal routing');
+assert(vm.feishu.config.formal_sheet === '知识库主表', 'new source unifies formal content');
+assert(vm.feishu.config.nonstandard_sheet === '', 'new source must not split by origin');
 vm.selectFeishuSource({id:'old',name:'旧来源',formal_sheet:'标准内容',draft_sheet:'审核箱'});
 assert(vm.feishu.config.nonstandard_sheet === '', 'selecting legacy source must not silently enable a new sheet');
+assert(vm.feishu.config.formal_sheet === '标准内容', 'existing physical binding must not be silently renamed');
 assert(vm.feishu.config.draft_sheet === '审核箱', 'draft sheet binding must stay intact');
 vm.selectFeishuSource({id:'multi',formal_sheet:'标准内容',nonstandard_sheet:'业务知识',inactive_sheet:'已禁用',draft_sheet:'统一审核'});
 assert(vm.feishu.config.nonstandard_sheet === '业务知识', 'retain actual business sheet title');
@@ -84,7 +86,7 @@ vm.loadFeishuSources = async function() {};
 vm.showCandidateReviewNotice = function() {};
 (async function() {
   await vm.saveFeishuSource();
-  assert(saved.nonstandard_sheet === '业务知识' && saved.inactive_sheet === '已禁用', 'save all formal bindings');
+  assert(saved.nonstandard_sheet === '业务知识' && saved.inactive_sheet === '已禁用', 'preserve legacy read binding until reconciled');
   assert(saved.draft_sheet === '统一审核', 'never split draft routing');
 })().catch(function(error) { console.error(error); process.exitCode = 1; });
 """,

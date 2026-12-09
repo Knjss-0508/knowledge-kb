@@ -143,6 +143,70 @@ def list_sources(db: Session = Depends(get_db), _=Depends(require_permission("kn
     }
 
 
+def _validate_formal_sheet_change(db, source, body):
+    config = source.config or {}
+    if (source.business_type != body.business_type or source.product_name != body.product_name
+            or any(config.get(k) != getattr(body, k) for k in ("formal_url", "draft_url", "draft_sheet"))):
+        fail("调整正文工作表时不能同时更换来源范围、工作簿或草稿绑定，请分别保存并重新验证。", status=409)
+    if any(config.get(k, k == "enabled") or getattr(body, k)
+           for k in ("enabled", "takeover_enabled", "publish_enabled")):
+        fail("调整正文工作表前，请先停用来源、关闭接管和自动发布并保存；调整时保持关闭，随后重新验证和初始化。", status=409)
+    if db.query(FeishuSyncTask.id).filter(
+        FeishuSyncTask.source_id == source.id,
+        FeishuSyncTask.status.in_(["queued", "retry", "running"]),
+    ).first():
+        fail("来源仍有在途同步任务，请先完成或处理这些任务后再调整工作表。", status=409)
+    unfinished = db.query(FeishuKnowledgeDraft).filter(
+        FeishuKnowledgeDraft.source_id == source.id,
+        FeishuKnowledgeDraft.status.notin_(["synced", "published", "published_pending_sync"]),
+    ).all()
+    if any((draft.feishu_draft_ref or {}).get("publish_intent") for draft in unfinished):
+        fail("来源仍有未完成的发布意图，请先对账完成原发布，再调整工作表。", status=409)
+    if config.get("inactive_sheet") and config["inactive_sheet"] != body.inactive_sheet:
+        fail("已绑定的已禁用工作表不能移除或改名，请先完成专项对账。", status=409)
+    preserved = {k: v for k, v in config.items()
+                 if k in {"formal_token", "formal_sheet_id", "formal_bindings", "draft_token", "draft_sheet_id"}}
+    from app.services.feishu_sync import _formal_sheet, _read_rows
+    from app.services.feishu_sheet import parse_formal_rows, formal_header_index
+    client = None
+    if config.get("formal_sheet") != body.formal_sheet:
+        binding = (config.get("formal_bindings") or {}).get(config.get("formal_sheet")) or {
+            "token": config.get("formal_token"), "sheet_id": config.get("formal_sheet_id"),
+        }
+        if not binding.get("token") or not binding.get("sheet_id"):
+            fail("主表改名需要原 Sheet 的已验证物理绑定，请先验证原来源。", status=409)
+        client = get_feishu_client()
+        token, sheet, _ = client.resolve_wiki_sheet(config["formal_url"], body.formal_sheet)
+        if (token, sheet) != (binding["token"], binding["sheet_id"]):
+            fail("主表改名必须仍指向原物理 Sheet，不能直接换表；请先在飞书将原表改名为“知识库主表”。", status=409)
+        raw = _read_rows(client, token, sheet)
+        formal_header_index(raw[0] if raw else [], product_name=source.product_name)
+        bindings = dict(config.get("formal_bindings") or {})
+        bindings.pop(config.get("formal_sheet"), None)
+        bindings[body.formal_sheet] = binding
+        preserved.update(formal_bindings=bindings, formal_token=token, formal_sheet_id=sheet)
+    if config.get("nonstandard_sheet") and not body.nonstandard_sheet:
+        client = client or get_feishu_client()
+        token, sheet, _ = _formal_sheet(client, source, config["nonstandard_sheet"])
+        if parse_formal_rows(_read_rows(client, token, sheet), product_name=source.product_name):
+            fail("历史正文表仍有知识，请先保留关联键和 ID，将原记录移入主表；历史表为空后才能取消绑定。", status=409)
+        from types import SimpleNamespace
+        from app.services.feishu_formal_tables import read_formal_tables, table_rows, require_unique_identity
+        remaining = SimpleNamespace(product_name=source.product_name, config={
+            **config, **preserved, "formal_sheet": body.formal_sheet, "nonstandard_sheet": "",
+        })
+        rows = table_rows(read_formal_tables(client, remaining))
+        require_unique_identity(rows)
+        identities = {(row["知识关联键"], row["答疑中台知识ID"]) for row in rows}
+        for item in db.query(Knowledge).filter_by(feishu_source_id=source.id).all():
+            if (item.feishu_record_key, item.id) not in identities:
+                fail(f"{item.id}：知识未在主表或已绑定归档表中保留完整身份，不能取消历史表绑定。", status=409)
+        bindings = dict(preserved.get("formal_bindings") or {})
+        bindings.pop(config["nonstandard_sheet"], None)
+        preserved["formal_bindings"] = bindings
+    return preserved
+
+
 @router.put("/sources/{source_id}")
 def save_source(
     source_id: str,
@@ -150,41 +214,39 @@ def save_source(
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("account:manage")),
 ):
-    expanding_sheets = False
+    preserved_bindings = {}
     if source_id != "new":
         source = get_source(db, source_id)
-        if (
+        current = source_response(source)
+        if body.nonstandard_sheet and body.nonstandard_sheet != (current.get("nonstandard_sheet") or ""):
+            fail("正式正文统一写入知识库主表，不再新增非标准内容发布表。", status=409)
+        has_records = bool(
             db.query(Knowledge.id)
             .filter(Knowledge.feishu_source_id == source_id)
             .first()
             or db.query(FeishuKnowledgeDraft.id)
             .filter(FeishuKnowledgeDraft.source_id == source_id)
             .first()
-        ):
-            current = source_response(source)
+        )
+        if has_records:
             if any(current.get(k) != getattr(body, k) for k in (
-                "business_type", "product_name", "draft_url", "draft_sheet", "formal_url", "formal_sheet",
+                "business_type", "product_name", "draft_url", "draft_sheet", "formal_url",
             )):
                 fail(
                     "该来源已有知识或草稿，绑定配置不能直接更改；请建立新来源并先对账。",
                     status=409,
                 )
-            if any((current.get(k) or "") != getattr(body, k) for k in ("nonstandard_sheet", "inactive_sheet")):
-                expanding_sheets = all(
-                    not current.get(k) or current[k] == getattr(body, k)
-                    for k in ("nonstandard_sheet", "inactive_sheet")
-                )
-                if not expanding_sheets:
-                    fail("已绑定的正文工作表不能移除或改名，请先完成专项对账。", status=409)
-                if (current.get("enabled", True) or current.get("takeover_enabled") or current.get("publish_enabled")
-                        or body.enabled or body.takeover_enabled or body.publish_enabled):
-                    fail("扩展正文工作表前，请先停用来源、关闭接管和自动发布并保存；扩展时保持关闭，随后重新验证和初始化。", status=409)
-                if db.query(FeishuSyncTask.id).filter(
-                    FeishuSyncTask.source_id == source_id,
-                    FeishuSyncTask.status.in_(["queued", "retry", "running"]),
-                ).first():
-                    fail("来源仍有在途同步任务，请先完成或处理这些任务后再扩展工作表。", status=409)
+        if (has_records or current.get("formal_sheet_id") or current.get("nonstandard_sheet")) and any(
+            (current.get(k) or "") != getattr(body, k)
+            for k in ("formal_sheet", "nonstandard_sheet", "inactive_sheet")
+        ):
+            try:
+                preserved_bindings = _validate_formal_sheet_change(db, source, body)
+            except (FeishuApiError, FeishuSheetError, FeishuSyncError) as exc:
+                _raise_sync_error(exc)
     else:
+        if body.nonstandard_sheet:
+            fail("正式正文统一写入知识库主表，不再新增非标准内容发布表。", status=409)
         source = FeishuKnowledgeSource(id="fss-" + uuid.uuid4().hex)
     was_taken_over = bool((source.config or {}).get("takeover_enabled"))
     binding_changed = bool(source.config) and (
@@ -219,10 +281,6 @@ def save_source(
         except (ValueError, RuntimeError) as exc:
             fail(str(exc), status=409)
     if binding_changed:
-        preserved_bindings = {
-            k: v for k, v in source.config.items()
-            if k in {"formal_token", "formal_sheet_id", "formal_bindings", "draft_token", "draft_sheet_id"}
-        } if expanding_sheets else {}
         source.config = {k: v for k, v in source.config.items()
                          if k not in {"verified_at", "formal_token", "formal_sheet_id", "draft_token", "draft_sheet_id",
                                       "baseline_confirmed_at", "baseline_digest", "baseline_status", "baseline_task_id",
@@ -768,10 +826,19 @@ def _require_mock() -> None:
 
 
 @router.post("/mock:seed")
-def mock_seed(_=Depends(require_permission("knowledge:view"))):
+def mock_seed(source_id: str | None = None, db: Session = Depends(get_db),
+              _=Depends(require_permission("knowledge:view"))):
     _require_mock()
+    if source_id:
+        source = get_source(db, source_id)
+    else:
+        sources = db.query(FeishuKnowledgeSource).limit(2).all()
+        if len(sources) != 1:
+            fail("请先保存并选择需要生成本地示例的来源。", status=409)
+        source = sources[0]
     client = get_mock_client()
-    result = client.seed_formal_row()
+    result = client.seed_formal_row(formal_url=source.config["formal_url"],
+                                    sheet_name=source.config.get("formal_sheet") or "知识库主表")
     return {"seeded": True, "mock_enabled": True, **result}
 
 
