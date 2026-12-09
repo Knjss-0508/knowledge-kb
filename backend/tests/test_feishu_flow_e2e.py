@@ -179,6 +179,51 @@ class FeishuFullFlowTests(unittest.TestCase):
         ).json()["items"]
         self.assertGreaterEqual(len(runs), 2)
 
+    def test_default_main_sheet_publishes_both_origins_and_backfills_ids(self):
+        body = {k: v for k, v in SOURCE_BODY.items() if k != "formal_sheet"}
+        saved = self.client.put("/api/v1/feishu-knowledge/sources/new", json=body)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        source_id = saved.json()["id"]
+        self.assertEqual(saved.json()["formal_sheet"], "知识库主表")
+        synced = self.client.post(f"/api/v1/feishu-knowledge/sources/{source_id}/sync")
+        self.assertEqual(synced.status_code, 200, synced.text)
+        self.drain()
+        from app.models.feishu_knowledge import FeishuKnowledgeDraft
+        from app.services.feishu_sheet import parse_formal_rows
+        fake = get_mock_client()
+        for origin in ("总部标准", "业务沉淀"):
+            with self.subTest(origin=origin):
+                title = f"{origin}统一主表验收"
+                created = self.client.post("/api/v1/feishu-knowledge/drafts", json={
+                    "source_id": source_id, "change_type": "新增", "deliver": True,
+                    "fields": {
+                        "主标题": title, "副标题": "统一主表问法",
+                        "知识内容": f"{origin}独立正文。", "推荐回复": "",
+                        "知识分类": "质检标准", "知识来源": origin,
+                        "适用范围": "通用", "适用类目": "手机",
+                        "变更类型": "新增", "差异及处理说明": "新增知识点",
+                    },
+                })
+                self.assertEqual(created.status_code, 201, created.text)
+                draft_id = created.json()["draft"]["id"]
+                self.drain()
+                self.assertEqual(self.db.get(FeishuKnowledgeDraft, draft_id).status, "awaiting_review")
+                approved = self.client.post(f"/api/v1/feishu-knowledge/drafts/{draft_id}/mock-approve")
+                self.assertEqual(approved.status_code, 200, approved.text)
+                self.drain()
+                draft = self.db.get(FeishuKnowledgeDraft, draft_id)
+                self.assertEqual(draft.status, "synced")
+                item = self.db.query(Knowledge).filter_by(title=title).one()
+                self.assertEqual(item.feishu_metadata["formal_sheet"], "知识库主表")
+                token, sheet, _ = fake.resolve_wiki_sheet(FORMAL_URL, "知识库主表")
+                rows = parse_formal_rows(fake.books[(token, sheet)], product_name="手机")
+                row = next(row for row in rows if row["主标题"] == title)
+                self.assertEqual(row["知识来源"], origin)
+                self.assertEqual(row["答疑中台知识ID"], item.id)
+                self.assertEqual(row["知识关联键"], draft.correlation_key)
+        self.assertEqual(self.db.query(Knowledge).count(), 3)
+        self.assertEqual(len(fake.books), 2)
+
     def drain(self):
         # 本用例验证飞书持久任务闭环；Embedding 使用明确的完成桩，质量另测。
         self.db.commit()

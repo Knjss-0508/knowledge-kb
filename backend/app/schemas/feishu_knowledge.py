@@ -20,8 +20,9 @@ class FeishuSourceWrite(BaseModel):
     draft_url: str = Field(max_length=2048)
     draft_sheet: str = Field(default="Sheet1", min_length=1, max_length=128)
     formal_url: str = Field(max_length=2048)
-    formal_sheet: str = Field(default="标准内容", min_length=1, max_length=128)
-    nonstandard_sheet: str = Field(default="", max_length=128)
+    formal_sheet: str = Field(default="知识库主表", min_length=1, max_length=128)
+    nonstandard_sheet: str = Field(default="", max_length=128, deprecated=True,
+                                   description="仅保留既有历史正文表的同步对账绑定，不再作为发布落点")
     inactive_sheet: str = Field(default="", max_length=128)
     active_status: str = Field(default="生效中", min_length=1, max_length=32)
     inactive_status: str = Field(default="已停用", min_length=1, max_length=32)
@@ -52,7 +53,7 @@ class FeishuSourceWrite(BaseModel):
         names = [self.formal_sheet, self.nonstandard_sheet, self.inactive_sheet]
         names = [name for name in names if name]
         if len(names) != len(set(names)):
-            raise ValueError("标准、非标准、已禁用工作表不能重复绑定")
+            raise ValueError("知识库主表、历史正文表、已禁用工作表不能重复绑定")
         if set(names) & {"个性化配置信息", "机型配置信息", "品牌ID", "变更记录", "基本定义"}:
             raise ValueError("机型配置、字典及辅助工作表不能作为知识正文工作表")
         if self.enabled and self.business_type == "aggregated" and self.product_name != AGGREGATED_PRODUCT_NAME:

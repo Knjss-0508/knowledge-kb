@@ -40,11 +40,11 @@ class MockFeishuClient:
         sheet_id = _sheet_id(sheet_name)
         key = (token, sheet_id)
         if key not in self.books:
-            if sheet_name in {"标准内容", "非标准内容", "已禁用"}:
+            if sheet_name in {"知识库主表", "标准内容", "非标准内容", "已禁用"}:
                 self.books[key] = [
                     [*FORMAL_HEADERS, settings.FEISHU_CORRELATION_KEY_COLUMN],
                 ]
-                if sheet_name == "标准内容":
+                if sheet_name in {"知识库主表", "标准内容"}:
                     self.books[key].append(self._demo_formal_row())
             else:
                 self.books[key] = [
@@ -80,10 +80,9 @@ class MockFeishuClient:
     def reset(self) -> None:
         self.books.clear()
 
-    def seed_formal_row(self, *, title: str = "新增示例知识（本地 Mock）") -> dict:
-        token, sheet_id = self._ensure_book(
-            "https://mock.feishu.cn/wiki/formal", "标准内容"
-        )
+    def seed_formal_row(self, *, title: str = "新增示例知识（本地 Mock）",
+                        formal_url="https://mock.feishu.cn/wiki/formal", sheet_name="知识库主表") -> dict:
+        token, sheet_id = self._ensure_book(formal_url, sheet_name)
         row = self._demo_formal_row()
         row[3] = title
         self.books[(token, sheet_id)].append(row)

@@ -101,14 +101,14 @@ def _source_config(source: FeishuKnowledgeSource) -> dict:
 
 def _formal_sheet(client: FeishuClient, source: FeishuKnowledgeSource, sheet_name=None):
     config = _source_config(source)
-    name = sheet_name or config.get("formal_sheet") or "标准内容"
+    name = sheet_name or config.get("formal_sheet") or "知识库主表"
     resolved = client.resolve_wiki_sheet(
         str(config["formal_url"]), str(name)
     )
     binding = (config.get("formal_bindings") or {}).get(name)
     if binding and resolved[:2] != (binding["token"], binding["sheet_id"]):
         raise FeishuSyncError("正式工作表绑定发生变化，请重新验证来源。")
-    if name == config.get("formal_sheet", "标准内容") and config.get("formal_sheet_id") and resolved[:2] != (config.get("formal_token"), config["formal_sheet_id"]):
+    if name == (config.get("formal_sheet") or "知识库主表") and config.get("formal_sheet_id") and resolved[:2] != (config.get("formal_token"), config["formal_sheet_id"]):
         raise FeishuSyncError("正式工作表绑定发生变化，请重新验证来源。")
     return resolved
 
@@ -947,6 +947,8 @@ def _publish_to_formal(
     fields = dict(snapshot["fields"])
     table = (next(table for table in tables if table["name"] == existing["_sheet"])
              if existing else publication_table(tables, fields))
+    if table["role"] == "legacy":
+        raise FeishuSyncError("目标知识仍在历史正文表，请在飞书保留关联键和知识 ID，将原记录移入知识库主表并同步后再发布修订。")
     spreadsheet_token, sheet_id = table["token"], table["sheet"]
     headers = [cell_text(cell) for cell in table["raw"][0]]
     indexes = table["indexes"]
