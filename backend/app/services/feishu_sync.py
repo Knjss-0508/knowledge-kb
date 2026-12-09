@@ -56,6 +56,9 @@ from app.services.feishu_sheet import (
 )
 from app.services.knowledge_governance import knowledge_version
 from app.services.feishu_scope import is_aggregated_source
+from app.services.feishu_formal_tables import (
+    read_formal_tables, table_rows, require_unique_identity, publication_table,
+)
 
 
 class FeishuSyncError(RuntimeError):
@@ -96,12 +99,16 @@ def _source_config(source: FeishuKnowledgeSource) -> dict:
     return config
 
 
-def _formal_sheet(client: FeishuClient, source: FeishuKnowledgeSource):
+def _formal_sheet(client: FeishuClient, source: FeishuKnowledgeSource, sheet_name=None):
     config = _source_config(source)
+    name = sheet_name or config.get("formal_sheet") or "标准内容"
     resolved = client.resolve_wiki_sheet(
-        str(config["formal_url"]), str(config.get("formal_sheet") or "标准内容")
+        str(config["formal_url"]), str(name)
     )
-    if config.get("formal_sheet_id") and resolved[:2] != (config.get("formal_token"), config["formal_sheet_id"]):
+    binding = (config.get("formal_bindings") or {}).get(name)
+    if binding and resolved[:2] != (binding["token"], binding["sheet_id"]):
+        raise FeishuSyncError("正式工作表绑定发生变化，请重新验证来源。")
+    if name == config.get("formal_sheet", "标准内容") and config.get("formal_sheet_id") and resolved[:2] != (config.get("formal_token"), config["formal_sheet_id"]):
         raise FeishuSyncError("正式工作表绑定发生变化，请重新验证来源。")
     return resolved
 
@@ -329,6 +336,8 @@ def _upsert_knowledge(
         "formal_url": (source.config or {}).get("formal_url"),
         "draft_url": (source.config or {}).get("draft_url"),
         "row": row_no,
+        "formal_sheet": fields.get("_sheet"),
+        "formal_sheet_id": fields.get("_sheet_id"),
         "fields": {name: cell_text(fields.get(name, "")) for name in FORMAL_HEADERS},
         "synced_at": now.isoformat() + "Z",
         "source_version": cell_text(fields.get("来源版本")),
@@ -483,17 +492,17 @@ def import_formal(
 
     client = client or get_feishu_client()
     config = _source_config(source)
+    if not dry_run:
+        source.config = {**config, "last_pull_complete": False}
+        config = source.config
     try:
-        spreadsheet_token, sheet_id, _node = _formal_sheet(client, source)
-        raw = _read_rows(client, spreadsheet_token, sheet_id)
-        headers = [cell_text(cell) for cell in raw[0]] if raw else []
-        indexes = formal_header_index(headers, product_name=source.product_name)
-        rows = parse_formal_rows(raw, max_rows=settings.FEISHU_SYNC_MAX_ROWS, product_name=source.product_name)
+        tables = read_formal_tables(client, source)
+        rows = table_rows(tables)
+        if len(tables) > 1:
+            require_unique_identity(rows)
     except (FeishuApiError, FeishuSheetError) as exc:
         raise FeishuSyncError(str(exc), getattr(exc, "code", "FEISHU_READ_FAILED")) from exc
 
-    key_index = indexes[settings.FEISHU_CORRELATION_KEY_COLUMN]
-    id_index = indexes["答疑中台知识ID"]
     counts = {"created": 0, "updated": 0, "unchanged": 0, "blocked": 0, "backfilled": 0}
     errors: list[str] = []
     key_counts = Counter(cell_text(row.get(settings.FEISHU_CORRELATION_KEY_COLUMN)) for row in rows)
@@ -507,6 +516,9 @@ def import_formal(
         if (d.feishu_draft_ref or {}).get("publish_intent")
     }
     for row in rows:
+        table = next(table for table in tables if table["name"] == row["_sheet"])
+        spreadsheet_token, sheet_id = table["token"], table["sheet"]
+        indexes = table["indexes"]
         had_key = bool(cell_text(row.get(settings.FEISHU_CORRELATION_KEY_COLUMN)))
         correlation_key = cell_text(row.get(settings.FEISHU_CORRELATION_KEY_COLUMN))
         if correlation_key in incomplete_keys:
@@ -518,7 +530,7 @@ def import_formal(
         ):
             counts["blocked"] += 1
             errors.append(
-                f"第{row['_row']}行：知识关联键 {correlation_key} 在同一工作表重复，已阻止。"
+                f"{row['_sheet']}第{row['_row']}行：知识关联键或 ID {correlation_key} 重复，已阻止。"
             )
             continue
         if dry_run:
@@ -557,7 +569,7 @@ def import_formal(
                 if len(identical) != 1:
                     raise FeishuSyncError("无关联键的行存在重复或内容已变，不能凭行号/标题补键。")
                 correlation_key = identical[0].get(settings.FEISHU_CORRELATION_KEY_COLUMN) or new_correlation_key(
-                    db, reserved=[r.get(settings.FEISHU_CORRELATION_KEY_COLUMN, "") for r in fresh]
+                    db, reserved=[r.get(settings.FEISHU_CORRELATION_KEY_COLUMN, "") for r in table_rows(read_formal_tables(client, source))]
                 )
                 if not identical[0].get(settings.FEISHU_CORRELATION_KEY_COLUMN):
                     fresh_indexes = formal_header_index(fresh_raw[0], product_name=source.product_name)
@@ -577,6 +589,9 @@ def import_formal(
                 if len(verified) != 1:
                     raise FeishuSyncError("正式行在读取后被删除或重复，等待对账。")
                 row = verified[0]
+            row.update(_sheet=table["name"], _role=table["role"], _token=spreadsheet_token, _sheet_id=sheet_id)
+            if len(tables) > 1:
+                require_unique_identity(table_rows(read_formal_tables(client, source)))
             target = _find_knowledge(db, source, correlation_key, cell_text(row.get("答疑中台知识ID")))
             _require_inferred_scope(target, source, formal_header_index(fresh_raw[0], product_name=source.product_name))
             with db.begin_nested():
@@ -610,10 +625,9 @@ def import_formal(
             counts["blocked"] += 1
             errors.append(f"第{row['_row']}行：{exc}")
     # 本轮可能刚给无键行补过身份；缺失核查必须读取补写后的完整表。
-    current_rows = rows if dry_run else parse_formal_rows(
-        _read_rows(client, spreadsheet_token, sheet_id), max_rows=settings.FEISHU_SYNC_MAX_ROWS,
-        product_name=source.product_name,
-    )
+    current_rows = rows if dry_run else table_rows(read_formal_tables(client, source))
+    if len(tables) > 1:
+        require_unique_identity(current_rows)
     remote_keys = {cell_text(row.get(settings.FEISHU_CORRELATION_KEY_COLUMN)) for row in current_rows}
     for missing in db.query(Knowledge).filter_by(feishu_source_id=source.id).all():
         if missing.feishu_record_key in remote_keys:
@@ -910,14 +924,12 @@ def _publish_to_formal(
     prepare_only: bool = False,
 ) -> dict:
     config = _source_config(source)
-    spreadsheet_token, sheet_id, _node = _formal_sheet(client, source)
-    raw = _read_rows(client, spreadsheet_token, sheet_id)
-    headers = [cell_text(cell) for cell in raw[0]] if raw else []
-    indexes = formal_header_index(headers, product_name=source.product_name)
+    tables = read_formal_tables(client, source)
+    require_unique_identity(table_rows(tables))
     changes = CODE_TO_CHANGE_TYPE.get(draft.change_type, "修改")
     if draft.change_type == "restore":
         changes = "恢复"
-    formal_rows = parse_formal_rows(raw, max_rows=settings.FEISHU_SYNC_MAX_ROWS, product_name=source.product_name)
+    formal_rows = table_rows(tables)
     matches = [row for row in formal_rows if row.get(settings.FEISHU_CORRELATION_KEY_COLUMN) == draft.correlation_key]
     if len(matches) > 1:
         raise FeishuSyncError("正式库存在重复知识关联键，已阻止发布。")
@@ -933,6 +945,11 @@ def _publish_to_formal(
     if approval_hash(approved) != snapshot.get("hash"):
         raise FeishuSyncError("飞书批准内容已变化，需在飞书重新审核。", "FEISHU_APPROVAL_CHANGED")
     fields = dict(snapshot["fields"])
+    table = (next(table for table in tables if table["name"] == existing["_sheet"])
+             if existing else publication_table(tables, fields))
+    spreadsheet_token, sheet_id = table["token"], table["sheet"]
+    headers = [cell_text(cell) for cell in table["raw"][0]]
+    indexes = table["indexes"]
     if changes == "停用":
         fields["生效状态"] = config.get("inactive_status", FORMAL_INACTIVE)
     elif changes == "恢复":
@@ -946,6 +963,8 @@ def _publish_to_formal(
         for name in FORMAL_HEADERS if name not in FORMAL_ID_FIELDS
     }
     validate_formal_fields(db, source, expected)
+    if table["role"] == "inactive" and expected["生效状态"] != config.get("inactive_status", FORMAL_INACTIVE):
+        raise FeishuSyncError("已禁用工作表中的知识需先在飞书移回正文工作表，再执行恢复。")
     if not is_aggregated_source(source) and "适用类目" not in indexes and set(_split_lines(expected.get("适用类目"))) != {source.product_name}:
         raise FeishuSyncError("正式表未设置“适用类目”列，仅可发布当前绑定品类；跨品类知识需先补充该列。",
                               "FEISHU_SCOPE_CONFLICT")
@@ -964,6 +983,8 @@ def _publish_to_formal(
             raise FeishuSyncError("历史待审核目标的正式 ID 不一致，已阻止发布。")
     intent = (draft.feishu_draft_ref or {}).get("publish_intent") or {}
     intent_current = intent.get("approval_hash") == snapshot.get("hash")
+    if intent_current and intent.get("formal_sheet") and intent["formal_sheet"] != table["name"]:
+        raise FeishuSyncError("发布步骤执行期间目标 Sheet 发生变化，请先在飞书对账，不能跨 Sheet 继续写入。")
     if draft.change_type == "create" and existing is not None and not already_written and not intent_current:
         raise FeishuSyncError("新增草稿关联键已被正式记录占用，不能覆盖。")
     if draft.target_knowledge_id and not already_written:
@@ -981,7 +1002,7 @@ def _publish_to_formal(
     if prepare_only:
         draft.feishu_draft_ref = {
             **(draft.feishu_draft_ref or {}),
-            "publish_intent": {"approval_hash": snapshot["hash"], "base": {
+            "publish_intent": {"approval_hash": snapshot["hash"], "formal_sheet": table["name"], "base": {
                 h: cell_text((existing or {}).get(h)) for h in expected
             }},
         }
@@ -997,6 +1018,7 @@ def _publish_to_formal(
                 if name == "适用类目" and name not in indexes and is_aggregated_source(source):
                     continue
                 if cell_text(existing.get(name)) != value:
+                    require_unique_identity(table_rows(read_formal_tables(client, source)))
                     current_raw = _read_rows(client, spreadsheet_token, sheet_id)
                     current = [r for r in parse_formal_rows(current_raw, product_name=source.product_name)
                                if r[settings.FEISHU_CORRELATION_KEY_COLUMN] == draft.correlation_key]
@@ -1011,6 +1033,13 @@ def _publish_to_formal(
                     _write_formal_cell(client, spreadsheet_token, sheet_id, current[0]["_row"], current_indexes[name], value)
         action = "updated"
     else:
+        latest_tables = read_formal_tables(client, source)
+        latest_rows = table_rows(latest_tables)
+        require_unique_identity(latest_rows)
+        if any(r.get(settings.FEISHU_CORRELATION_KEY_COLUMN) == draft.correlation_key for r in latest_rows):
+            raise FeishuSyncError("新增知识在发布期间已出现，请重试并按关联键核对，不能重复追加。")
+        latest_table = next(t for t in latest_tables if t["name"] == table["name"])
+        headers = [cell_text(cell) for cell in latest_table["raw"][0]]
         values = {**expected, settings.FEISHU_CORRELATION_KEY_COLUMN: draft.correlation_key}
         if pending_id:
             values["答疑中台知识ID"] = pending_id
@@ -1021,7 +1050,7 @@ def _publish_to_formal(
         action = "created"
     # 回读目标行并同步中台（含 ID 回填）。
     raw_after = _read_rows(client, spreadsheet_token, sheet_id)
-    id_index = indexes["答疑中台知识ID"]
+    require_unique_identity(table_rows(read_formal_tables(client, source)))
     for row in parse_formal_rows(raw_after, max_rows=settings.FEISHU_SYNC_MAX_ROWS, product_name=source.product_name):
         if cell_text(row.get(settings.FEISHU_CORRELATION_KEY_COLUMN)) != draft.correlation_key:
             continue
@@ -1031,21 +1060,20 @@ def _publish_to_formal(
             from app.services.feishu_tasks import enqueue_task
             enqueue_task(db, source.id, "pull", draft.id + ":" + snapshot["hash"], {}, draft_id=draft.id)
             return {"action": action, "row": int(row["_row"])}
+        row.update(_sheet=table["name"], _sheet_id=sheet_id, _token=spreadsheet_token, _role=table["role"])
         knowledge, upsert_action = _upsert_knowledge(
             db, source, row, draft.correlation_key, row_no=int(row["_row"]), actor=actor
         )
         link = _get_or_create_link(db, source, draft.correlation_key, knowledge=knowledge)
+        link.formal_record_ref = {"spreadsheet_token": spreadsheet_token, "sheet_id": sheet_id,
+                                  "key": draft.correlation_key}
         link.applied_version = str(row.get("来源版本") or "")
         link.approval_hash = (draft.approval_snapshot or {}).get("hash")
-        if not cell_text(row.get("答疑中台知识ID")):
-            _write_formal_cell(
-                client,
-                spreadsheet_token,
-                sheet_id,
-                int(row["_row"]),
-                id_index,
-                knowledge.id,
-            )
+        from app.services.feishu_tasks import enqueue_task, _backfill
+        task = enqueue_task(db, source.id, "backfill", draft.correlation_key, {"knowledge_id": knowledge.id})
+        knowledge.feishu_metadata = {**knowledge.feishu_metadata, "backfill_status": "pending"}
+        _backfill(db, source, task, client)
+        task.status = "success"
         return {
             "action": action,
             "upsert": upsert_action,

@@ -11,7 +11,7 @@ class FeishuKnowledgeSource(Base):
     """一个品类 × 业务类型的飞书知识库来源配置。
 
     config 保存来源绑定、状态值和运行检查点：
-      draft_url / draft_sheet / formal_url / formal_sheet
+      draft_url / draft_sheet / formal_url / formal_sheet / nonstandard_sheet / inactive_sheet
       active_status / inactive_status / approval_status / pending_status
     字段名按系统表头约定解析；技术列名称由全局配置指定。
     本期不提供每个来源独立的任意字段映射。

@@ -42,6 +42,55 @@ class FeishuRouteTests(unittest.TestCase):
         self.assertNotIn("知识关联键", data["formal_fields"])
         self.assertNotIn("基准版本", data["draft_fields"])
 
+    def test_existing_source_can_only_add_body_sheets_after_disabled_and_drained(self):
+        endpoint = f"/api/v1/feishu-knowledge/sources/{self.source_id}"
+        expanded = {**flow.SOURCE_BODY, "nonstandard_sheet": "非标准内容"}
+        result = self.client.put(endpoint, json=expanded)
+        self.assertEqual(result.status_code, 409, result.text)
+        disabled = {**flow.SOURCE_BODY, "enabled": False, "publish_enabled": False, "takeover_enabled": False}
+        self.assertEqual(self.client.put(endpoint, json=disabled).status_code, 200)
+        expanded = {**disabled, "nonstandard_sheet": "非标准内容", "inactive_sheet": "已禁用"}
+        result = self.client.put(endpoint, json=expanded)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertNotIn("verified_at", result.json())
+        self.assertNotIn("baseline_confirmed_at", result.json())
+        self.assertNotIn("last_pull_complete", result.json())
+        self.assertIn("标准内容", result.json()["formal_bindings"])
+        self.assertEqual(self.db.query(Knowledge).filter_by(feishu_source_id=self.source_id).count(), 2)
+        renamed = self.client.put(endpoint, json={**expanded, "nonstandard_sheet": "另一张表"})
+        self.assertEqual(renamed.status_code, 409, renamed.text)
+        removed = self.client.put(endpoint, json={**expanded, "nonstandard_sheet": ""})
+        self.assertEqual(removed.status_code, 409, removed.text)
+        verified = self.client.post(endpoint + "/verify")
+        self.assertEqual(verified.status_code, 200, verified.text)
+        self.assertEqual({s["name"] for s in verified.json()["formal_sheets"]},
+                         {"标准内容", "非标准内容", "已禁用"})
+        self.assertFalse(verified.json()["write_verified"])
+        enabled = {**expanded, "enabled": True}
+        self.assertEqual(self.client.put(endpoint, json=enabled).status_code, 200)
+        preview = self.client.get(endpoint + "/baseline")
+        self.assertTrue(preview.json()["ready"], preview.text)
+        result = self.client.post(endpoint + "/baseline", json={"digest": preview.json()["digest"]})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.fixture.drain()
+        self.db.refresh(self.source)
+        self.assertEqual(self.source.config["baseline_status"], "complete")
+        self.assertTrue(self.source.config["last_pull_complete"])
+
+    def test_existing_source_expansion_rejects_inflight_task_without_losing_binding(self):
+        endpoint = f"/api/v1/feishu-knowledge/sources/{self.source_id}"
+        disabled = {**flow.SOURCE_BODY, "enabled": False, "publish_enabled": False}
+        self.assertEqual(self.client.put(endpoint, json=disabled).status_code, 200)
+        from app.services.feishu_tasks import enqueue_task
+        enqueue_task(self.db, self.source_id, "pull", "in-flight-expansion")
+        self.db.commit()
+        result = self.client.put(endpoint, json={**disabled, "nonstandard_sheet": "非标准内容"})
+        self.assertEqual(result.status_code, 409, result.text)
+        self.assertIn("在途", result.text)
+        self.db.refresh(self.source)
+        self.assertFalse(self.source.config.get("nonstandard_sheet"))
+        self.assertTrue(self.source.config.get("verified_at"))
+
     def test_aggregated_pool_is_one_source_for_all_categories(self):
         body = {**flow.SOURCE_BODY, "name": "聚合回收统一来源",
                 "business_type": "aggregated", "product_name": "聚合回收"}

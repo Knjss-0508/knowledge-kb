@@ -12,6 +12,7 @@ from app.services.feishu_sheet import FORMAL_HEADERS, cell_text, parse_formal_ro
 from app.services.knowledge_excel import _export_content
 from app.services.knowledge_governance import knowledge_version
 from app.services.feishu_scope import aggregated_category_names, is_aggregated_source, source_includes_categories
+from app.services.feishu_formal_tables import read_formal_tables, table_rows, publication_table
 
 
 def digest(value):
@@ -149,16 +150,15 @@ def item_fields(db, source, item):
 
 
 def preview_baseline(db, source, *, client):
-    from app.services.feishu_sync import _formal_sheet, _read_rows, _business_fields_hash
-    token, sheet, _ = _formal_sheet(client, source)
-    raw = _read_rows(client, token, sheet)
-    indexes = formal_header_index(raw[0] if raw else [], product_name=source.product_name)
-    formal = parse_formal_rows(raw, product_name=source.product_name)
+    from app.services.feishu_sync import _business_fields_hash
+    tables = read_formal_tables(client, source)
+    formal = table_rows(tables)
     keys = [r["知识关联键"] for r in formal if r["知识关联键"]]
     ids = [r["答疑中台知识ID"] for r in formal if r["答疑中台知识ID"]]
     blockers = []
-    if len(keys) != len(set(keys)) or len(ids) != len(set(ids)):
-        blockers.append("飞书正式库存在重复关联键或中台 ID")
+    bxs_ids = [r["百晓生知识ID"] for r in formal if r["百晓生知识ID"]]
+    if len(keys) != len(set(keys)) or len(ids) != len(set(ids)) or len(bxs_ids) != len(set(bxs_ids)):
+        blockers.append("飞书正式库存在重复关联键、中台 ID 或百晓生 ID")
     records, pending = [], []
     candidates = db.query(Knowledge).filter(
         Knowledge.business_type == source.business_type,
@@ -182,6 +182,9 @@ def preview_baseline(db, source, *, client):
         if not key and len(matches) == 1:
             key = matches[0]["知识关联键"]
         fields = item_fields(db, source, item)
+        table = (next(t for t in tables if t["name"] == matches[0]["_sheet"])
+                 if matches else publication_table(tables, fields))
+        indexes = table["indexes"]
         errors = media_blockers(item.content, db, item.id)
         if (not item.applicable_categories
                 or any(not isinstance(value, str) for value in item.applicable_categories)):
@@ -205,12 +208,13 @@ def preview_baseline(db, source, *, client):
         records.append({
             "id": item.id, "title": item.title, "version": knowledge_version(item),
             "key": key, "action": "existing" if matches else "append",
+            "sheet": table["name"],
             "fields": fields, "blockers": errors,
         })
     # 摘要不包含展示时间；包括完整内容和身份，确认后任一变动都需重新预览。
     manifest = {
         "source_id": source.id, "business_type": source.business_type, "product_name": source.product_name,
-        "binding": {k: source.config.get(k) for k in ("formal_url", "formal_sheet", "draft_url", "draft_sheet")},
+        "binding": {k: source.config.get(k) for k in ("formal_url", "formal_sheet", "nonstandard_sheet", "inactive_sheet", "draft_url", "draft_sheet")},
         "records": records, "pending": pending, "formal": formal, "blockers": blockers,
     }
     return {**manifest, "digest": digest(manifest), "total": len(records),
@@ -218,7 +222,7 @@ def preview_baseline(db, source, *, client):
 
 
 def apply_baseline(db, source, payload, *, client):
-    from app.services.feishu_sync import _formal_sheet, _read_rows, _write_formal_cell, import_formal, a1_column
+    from app.services.feishu_sync import _read_rows, _write_formal_cell, import_formal, a1_column
     from app.services.feishu_tasks import enqueue_task
     original = deepcopy(payload["manifest"])
     if original.get("blockers"):
@@ -228,8 +232,8 @@ def apply_baseline(db, source, payload, *, client):
             or any(original["binding"].get(k) != source.config.get(k) for k in original["binding"])):
         raise ValueError("来源绑定在清单确认后变化，请重新验证并预览。")
     require_manifest_coverage(db, source, original)
-    token, sheet, _ = _formal_sheet(client, source)
-    current_rows = parse_formal_rows(_read_rows(client, token, sheet), product_name=source.product_name)
+    tables = read_formal_tables(client, source)
+    current_rows = table_rows(tables)
     from app.services.feishu_identifiers import new_correlation_key
     reserved_keys = dict(source.config.get("baseline_reserved_keys") or {})
     occupied = {r["知识关联键"] for r in current_rows} | set(reserved_keys.values())
@@ -253,7 +257,8 @@ def apply_baseline(db, source, payload, *, client):
     records_by_id = {r["id"]: r for r in original["records"] if r["action"] != "shared"}
 
     def signature(row):
-        values = {k: v for k, v in row.items() if k != "_row"}
+        values = {k: v for k, v in row.items() if not k.startswith("_")}
+        values["_sheet"] = row.get("_sheet") or tables[0]["name"]
         record = records_by_id.get(values.get("答疑中台知识ID"))
         if record and not values.get("知识关联键"):
             values["知识关联键"] = record["key"]
@@ -261,7 +266,7 @@ def apply_baseline(db, source, payload, *, client):
 
     expected_rows = Counter(signature(row) for row in original["formal"])
     appended = {
-        signature({**r["fields"], "知识关联键": r["key"]})
+        signature({**r["fields"], "知识关联键": r["key"], "_sheet": r.get("sheet") or tables[0]["name"]})
         for r in original["records"] if r["action"] == "append"
     }
     actual_rows = Counter(signature(row) for row in current_rows)
@@ -275,6 +280,17 @@ def apply_baseline(db, source, payload, *, client):
         item = db.get(Knowledge, record["id"])
         if not item or (not item.feishu_source_id and knowledge_version(item) != record["version"]):
             raise ValueError("初始化期间中台内容变化，请重新生成清单。")
+        latest = read_formal_tables(client, source)
+        from app.services.feishu_formal_tables import require_unique_identity
+        require_unique_identity(table_rows(latest))
+        if any(
+            (r["知识关联键"] == record["key"] or r["答疑中台知识ID"] == record["id"])
+            and r["_sheet"] != (record.get("sheet") or tables[0]["name"])
+            for r in table_rows(latest)
+        ):
+            raise ValueError("初始化期间目标知识迁移到了其他 Sheet，请重新预览对账。")
+        table = next(t for t in latest if t["name"] == (record.get("sheet") or tables[0]["name"]))
+        token, sheet = table["token"], table["sheet"]
         raw = _read_rows(client, token, sheet)
         indexes = formal_header_index(raw[0], product_name=source.product_name)
         if not is_aggregated_source(source) and "适用类目" not in indexes and set(record["fields"]["适用类目"].splitlines()) != {source.product_name}:

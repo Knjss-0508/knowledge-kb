@@ -103,9 +103,12 @@
           <div class="field wide"><label>草稿箱链接 / 子表名</label>
             <div class="row"><input id="f-draft-url" style="flex:2" placeholder="https://….feishu.cn/wiki/… 或 /sheets/…"><input id="f-draft-sheet" style="flex:1" value="Sheet1"></div>
           </div>
-          <div class="field wide"><label>正式知识库链接 / 子表名</label>
+          <div class="field wide"><label>正式知识库链接 / 标准内容子表名</label>
             <div class="row"><input id="f-formal-url" style="flex:2" placeholder="https://….feishu.cn/wiki/… 或 /sheets/…"><input id="f-formal-sheet" style="flex:1" value="标准内容"></div>
           </div>
+          <div class="field"><label>非标准内容子表（选填）</label><input id="f-nonstandard-sheet" placeholder="非标准内容"></div>
+          <div class="field"><label>已禁用子表（选填）</label><input id="f-inactive-sheet" placeholder="留空则按正文生效状态管理"></div>
+          <p class="muted wide">草稿箱统一审核，不按正式 Sheet 拆分。审核后新增业务沉淀进入非标准内容，修订更新原 Sheet。12 个自营品类保留百晓生对应品类的结构；机型配置走专用同步，品牌ID、变更记录及专属辅助表不被正文发布覆盖。旧单 Sheet 来源可保持这两项为空；扩展已有来源请先在主工作台关闭来源、接管和发布并处理在途任务，再追加 Sheet、重新验证与初始化。</p>
           <div class="field"><label>生效状态</label><input id="f-active" value="生效中"></div>
           <div class="field"><label>失效状态</label><input id="f-inactive" value="已停用"></div>
           <div class="field"><label>待审核状态</label><input id="f-pending" value="待审核"></div>
@@ -316,6 +319,7 @@
       $('f-product').value = s.product_name || ''; $('f-draft-url').value = s.draft_url || '';
       $('f-draft-sheet').value = s.draft_sheet || 'Sheet1'; $('f-formal-url').value = s.formal_url || '';
       $('f-formal-sheet').value = s.formal_sheet || '标准内容'; $('f-active').value = s.active_status || '生效中';
+      $('f-nonstandard-sheet').value = s.nonstandard_sheet || ''; $('f-inactive-sheet').value = s.inactive_sheet || '';
       $('f-inactive').value = s.inactive_status || '已停用'; $('f-pending').value = s.pending_status || '待审核';
       $('f-approval').value = s.approval_status || '已审核';
       var aggregated = s.business_type === 'aggregated' && s.product_name === '聚合回收';
@@ -332,6 +336,7 @@
         product_name: $('f-product').value.trim(), draft_url: $('f-draft-url').value.trim(),
         draft_sheet: $('f-draft-sheet').value.trim() || 'Sheet1',
         formal_url: $('f-formal-url').value.trim(), formal_sheet: $('f-formal-sheet').value.trim() || '标准内容',
+        nonstandard_sheet: $('f-nonstandard-sheet').value.trim(), inactive_sheet: $('f-inactive-sheet').value.trim(),
         active_status: $('f-active').value.trim(), inactive_status: $('f-inactive').value.trim(),
         pending_status: $('f-pending').value.trim(), approval_status: $('f-approval').value.trim(),
         enabled: existing.enabled !== false, publish_enabled: !!existing.publish_enabled,
